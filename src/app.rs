@@ -387,15 +387,17 @@ impl App {
         e.screen = Some(frame.pixels);
         self.anim_due = Some(now + frame.delay);
         self.anim_waiting = false;
+        // New pixels: what's drawn can't be moved into place.
+        self.drawn = None;
         self.damage_picture();
     }
 
+    /// The picture needs drawing again. What's drawn is kept, so a pan can move it.
     fn damage_picture(&mut self) {
         if self.grid.is_some() {
             return;
         }
         self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
-        self.drawn = None;
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
@@ -409,8 +411,10 @@ impl App {
         for r in std::mem::take(&mut self.overlay_rects) {
             self.damage = self.damage.union(r);
         }
-        // Their new rects are only known once drawn, so the frame is the upper bound.
+        // Their new rects are only known once drawn, so the frame is the upper bound;
+        // and an overlay that's gone mustn't be moved along by a pan.
         self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
+        self.drawn = None;
     }
 
     pub fn expire(&mut self, now: Instant) {
@@ -1188,6 +1192,46 @@ mod tests {
         a.animate(later);
         assert_eq!(a.next_deadline(true), None);
         assert!(a.pictures[&path].anim.is_none() && a.pictures[&path].screen.is_some());
+    }
+
+    #[test]
+    fn a_pan_moves_what_is_drawn_and_matches_drawing_it_all() {
+        let mut a = app(&["/nowhere/big.jpg"]);
+        let path = PathBuf::from("/nowhere/big.jpg");
+        let mut screen = Pixels::new(300, 300, true).unwrap();
+        for (i, p) in screen.px.iter_mut().enumerate() {
+            *p = crate::pixels::argb(255, (i % 300) as u32 * 255 / 300, (i / 300) as u32 * 255 / 300, (i * 7 % 256) as u32);
+        }
+        let e = a.pictures.entry(path.clone()).or_default();
+        e.info = Some(Info { width: 600, height: 600, ..Default::default() });
+        e.screen = Some(screen);
+        // Zoomed in on the screen copy, enlarged: a pan has room to move.
+        e.zoom_asked = true;
+        a.view.set_zoom(1.0, (600, 600), a.win);
+        a.all();
+        a.paint();
+        a.view.pan(-37.0, 21.0, (600, 600), a.win);
+        a.after_view_change();
+        assert!(a.drawn.is_some(), "the pan keeps what's drawn, for moving");
+        a.paint();
+        let moved = a.frame.clone();
+        a.all();
+        a.paint();
+        assert!(moved == a.frame, "moving and filling in differs from drawing it all");
+        // A toast that goes as the picture pans isn't moved along with it.
+        if a.ensure_text().is_some() {
+            a.toast("Copied big.jpg");
+            a.paint();
+            let gone = a.toast.as_ref().unwrap().1;
+            a.expire(gone);
+            a.view.pan(25.0, -13.0, (600, 600), a.win);
+            a.after_view_change();
+            a.paint();
+            let moved = a.frame.clone();
+            a.all();
+            a.paint();
+            assert!(moved == a.frame, "a toast's pixels were left behind");
+        }
     }
 
     #[test]
