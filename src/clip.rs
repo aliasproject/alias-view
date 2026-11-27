@@ -92,7 +92,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Trash")).unwrap();
         // An SVG whose tag is past the bytes sniffed, so only its name says what it is.
-        let svg = format!("<?xml version=\"1.0\"?>\n<!-- {} -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"20\"><rect width=\"30\" height=\"20\" fill=\"red\"/></svg>\n", "x".repeat(80));
+        let svg = format!(
+            "<?xml version=\"1.0\"?>\n<!-- {} -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"20\"><rect width=\"30\" height=\"20\" fill=\"red\"/></svg>\n",
+            "x".repeat(80)
+        );
         let path = dir.join("drawing.svg");
         std::fs::write(&path, &svg).unwrap();
         let c = Copied::open(&path).unwrap();

@@ -24,8 +24,8 @@
 //! which HEIF says take the place of EXIF's orientation), so EXIF supplies only the
 //! date and camera here.
 
-use std::io::{BufRead, BufReader, Read, Write};
 use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
