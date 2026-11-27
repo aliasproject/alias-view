@@ -81,7 +81,10 @@ after 1 s, and 0.33 s of CPU, most of it decoding the two neighbours.
 - **HEIC and AVIF decode in a helper process** (`aliasview --decode-helper`), with the
   codec's own threads, and come back as YCbCr converted and shrunk a row at a time.
   libheif leaves tens of megabytes in the C allocator after a big picture; the helper
-  gives it all back when it exits, and a crash in a C codec can't take the window down.
+  gives it all back when it exits. A crash in libheif or its codecs ends the helper,
+  not the window, and a helper that hangs is killed after 30 s; it may write to 4 GiB.
+  Every other format decodes in the viewer's own process, where a decoder bug that
+  panics still closes the window (release builds abort on panic).
 
 `make benchmark` (decode alone, 24 MP, median of three runs, in milliseconds and MB;
 RSS is after the decode with the result held, peak includes the HEIC/AVIF helper):
