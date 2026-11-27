@@ -83,20 +83,6 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// A see-through rectangle over what's there. `a` is 0 to 255.
-    pub fn tint(&mut self, r: Rect, color: u32, a: u32) {
-        let r = r.intersect(self.clip);
-        if r.is_empty() {
-            return;
-        }
-        for y in r.y..r.bottom() {
-            let start = (y * self.w + r.x) as usize;
-            for p in &mut self.px[start..start + r.w as usize] {
-                *p = blend(*p, color, a);
-            }
-        }
-    }
-
     /// A filled rectangle with rounded corners, antialiased.
     pub fn rrect(&mut self, r: Rect, radius: i32, color: u32) {
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);

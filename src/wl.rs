@@ -52,7 +52,6 @@ pub enum Input {
         keysym: u32,
         utf8: String,
         mods: Mods,
-        repeat: bool,
     },
     Move {
         x: f64,
@@ -343,7 +342,7 @@ impl Wl {
             let _ = rustix::io::read(fd, &mut buf);
         }
         if let Some(code) = self.state.repeat_key {
-            self.state.key_event(code, true);
+            self.state.key_event(code);
         }
     }
 
@@ -421,18 +420,6 @@ impl Wl {
         self.state.frame_pending = true;
         self.state.needs_commit = false;
         surface.commit();
-    }
-
-    /// Lets go of buffers nobody is using, as when the picture is shown and nothing moves.
-    pub fn trim_buffers(&mut self) {
-        let mut i = 0;
-        while i < self.state.buffers.len() {
-            if !self.state.buffers[i].busy {
-                self.state.buffers.swap_remove(i).wl.destroy();
-            } else {
-                i += 1;
-            }
-        }
     }
 
     pub fn set_cursor(&mut self, c: Cursor) {
@@ -516,13 +503,13 @@ impl State {
         Mods { ctrl: on(xkb::MOD_NAME_CTRL), shift: on(xkb::MOD_NAME_SHIFT), alt: on(xkb::MOD_NAME_ALT), logo: on(xkb::MOD_NAME_LOGO) }
     }
 
-    fn key_event(&mut self, code: u32, repeat: bool) {
+    fn key_event(&mut self, code: u32) {
         let Some(s) = &self.xkb_state else { return };
         let kc = xkb::Keycode::new(code + 8);
         let keysym = s.key_get_one_sym(kc).raw();
         let utf8 = s.key_get_utf8(kc);
         let mods = self.mods();
-        self.inputs.push_back(Input::Key { keysym, utf8, mods, repeat });
+        self.inputs.push_back(Input::Key { keysym, utf8, mods });
     }
 
     fn arm_repeat(&self, on: bool) {
@@ -788,7 +775,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 s.input_serial = serial;
                 match st {
                     wl_keyboard::KeyState::Pressed => {
-                        s.key_event(key, false);
+                        s.key_event(key);
                         let repeats = s.xkb_state.as_ref().is_some_and(|x| x.get_keymap().key_repeats(xkb::Keycode::new(key + 8)));
                         if repeats {
                             s.repeat_key = Some(key);
@@ -839,12 +826,10 @@ impl Dispatch<pinch::ZwpPointerGesturePinchV1, ()> for State {
     fn event(s: &mut State, _: &pinch::ZwpPointerGesturePinchV1, e: pinch::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         match e {
             pinch::Event::Begin { .. } => s.pinch_scale = 1.0,
-            pinch::Event::Update { scale, .. } => {
-                // Each update gives the scale since the gesture began; the app wants steps.
-                if scale > 0.0 && s.pinch_scale > 0.0 {
-                    s.inputs.push_back(Input::Pinch { factor: scale / s.pinch_scale });
-                    s.pinch_scale = scale;
-                }
+            // Each update gives the scale since the gesture began; the app wants steps.
+            pinch::Event::Update { scale, .. } if scale > 0.0 && s.pinch_scale > 0.0 => {
+                s.inputs.push_back(Input::Pinch { factor: scale / s.pinch_scale });
+                s.pinch_scale = scale;
             }
             _ => {}
         }

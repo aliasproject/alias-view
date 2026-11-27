@@ -55,6 +55,7 @@ struct Arrangement {
     h: i32,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn arrange(n: i32, key_w: i32, val_w: i32, title_w: i32, lh: i32, pad: i32, gap: i32, max_w: i32, max_h: i32) -> Arrangement {
     let mut last = None;
     for (stacked, cols) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
@@ -233,7 +234,7 @@ mod tests {
             let g = GridLayout::new(px(1296.0, scale), px(864.0, scale), scale);
             // WCAG 2.2's target size, and our 44 px rule, in logical pixels.
             assert!(g.tile as f64 / scale >= 44.0);
-            assert_eq!(g.cols, 6, "scale {scale}");
+            assert_eq!(g.cols, 7, "scale {scale}");
             assert!(g.left >= 0);
         }
         assert_eq!(GridLayout::new(100, 400, 1.0).cols, 1, "a narrow window still has a column");

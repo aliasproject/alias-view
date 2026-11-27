@@ -28,6 +28,11 @@ rustix = { version = "1.1.6", features = ["fs", "event", "time", "pipe", "proces
 opt-level = 3
 lto = true
 codegen-units = 1
-strip = false
-debug = 1
+strip = true
 panic = "abort"
+
+# Encoders, only to make test pictures of every format.
+[dev-dependencies]
+jpeg-encoder = "0.7.1"
+zune-jpegxl = "0.5.2"
+zune-core = "0.5.3"

@@ -155,7 +155,8 @@ fn decode_here(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want, t
     let (iw, ih) = (img.width(), img.height());
     let alpha = planes.a.as_ref().map(|a| (a.data, a.stride));
     let mut out = Pixels::new(target.0, target.1, alpha.is_none());
-    let row: Box<dyn Fn(u32, &mut [u32]) + Sync> = if let (Some(y), Some(cb), Some(cr)) = (&planes.y, &planes.cb, &planes.cr) {
+    type Row<'a> = Box<dyn Fn(u32, &mut [u32]) + Sync + 'a>;
+    let row: Row = if let (Some(y), Some(cb), Some(cr)) = (&planes.y, &planes.cb, &planes.cr) {
         let m = Matrix::new(matrix, full_range);
         let (ys, cs) = (y.stride, cb.stride);
         // Chroma planes at half width or height for 4:2:0 and 4:2:2.

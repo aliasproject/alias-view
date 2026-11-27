@@ -52,14 +52,13 @@ struct Gif {
     path: std::path::PathBuf,
     dec: gif::Decoder<BufReader<File>>,
     /// The logical screen, premultiplied, as frames build it up.
-    canvas: Vec<u32>,
+    canvas: Pixels,
     /// The canvas before the last frame, for frames that ask to be undone.
     saved: Option<Vec<u32>>,
     last: Option<(gif::DisposalMethod, (u32, u32, u32, u32))>,
-    w: u32,
-    h: u32,
     target: (u32, u32),
     loops_left: Option<u16>,
+    threads: usize,
 }
 
 fn open_gif(path: &Path) -> Result<gif::Decoder<BufReader<File>>, String> {
@@ -69,50 +68,68 @@ fn open_gif(path: &Path) -> Result<gif::Decoder<BufReader<File>>, String> {
     opts.read_info(BufReader::new(File::open(path).map_err(|e| describe(&e))?)).map_err(|e| format!("broken GIF ({e})"))
 }
 
+/// Clears what the last frame asked to have cleared before the next one is drawn.
+fn undo(canvas: &mut Pixels, saved: &mut Option<Vec<u32>>, last: Option<(gif::DisposalMethod, (u32, u32, u32, u32))>) {
+    let (cw, ch) = (canvas.w, canvas.h);
+    match last {
+        Some((gif::DisposalMethod::Background, (x, y, w, h))) => {
+            for row in y..(y + h).min(ch) {
+                let a = (row * cw + x.min(cw)) as usize;
+                let b = (row * cw + (x + w).min(cw)) as usize;
+                canvas.px[a..b].fill(0);
+            }
+        }
+        Some((gif::DisposalMethod::Previous, _)) => {
+            if let Some(s) = saved.take() {
+                canvas.px = s;
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Gif {
-    /// Composes the next frame. At the end, starts over while loops remain.
-    fn step(&mut self) -> Option<Frame> {
+    /// Composes the next frame. At the end, with `restart`, starts over while loops remain.
+    fn step(&mut self, restart: bool) -> Option<Frame> {
         for attempt in 0..2 {
-            match self.dec.read_next_frame() {
+            let Gif { dec, canvas, saved, last, .. } = self;
+            match dec.read_next_frame() {
                 Ok(Some(f)) => {
                     let (fx, fy, fw, fh) = (f.left as u32, f.top as u32, f.width as u32, f.height as u32);
-                    let dispose = f.dispose;
                     let delay = delay_of(f.delay as u32 * 10);
-                    let buffer = f.buffer.to_vec();
-                    self.undo_last();
-                    if dispose == gif::DisposalMethod::Previous {
-                        self.saved = Some(self.canvas.clone());
+                    undo(canvas, saved, last.take());
+                    if f.dispose == gif::DisposalMethod::Previous {
+                        *saved = Some(canvas.px.clone());
                     }
-                    for y in 0..fh {
-                        let cy = fy + y;
-                        if cy >= self.h {
-                            break;
-                        }
-                        for x in 0..fw {
-                            let cx = fx + x;
-                            if cx >= self.w {
-                                break;
-                            }
-                            let i = ((y * fw + x) * 4) as usize;
-                            let Some(c) = buffer.get(i..i + 4) else { break };
+                    let (cw, ch) = (canvas.w, canvas.h);
+                    for (y, src) in (0..fh.min(ch.saturating_sub(fy))).zip(f.buffer.chunks(fw.max(1) as usize * 4)) {
+                        let row = &mut canvas.px[((fy + y) * cw) as usize..][..cw as usize];
+                        for (x, c) in src.as_chunks::<4>().0.iter().enumerate().take(cw.saturating_sub(fx) as usize) {
                             if c[3] != 0 {
-                                self.canvas[(cy * self.w + cx) as usize] = pixels::from_rgba(c[0], c[1], c[2], c[3]);
+                                row[fx as usize + x] = pixels::from_rgba(c[0], c[1], c[2], c[3]);
                             }
                         }
                     }
-                    self.last = Some((dispose, (fx, fy, fw, fh)));
-                    let full = Pixels { w: self.w, h: self.h, px: self.canvas.clone(), opaque: false };
-                    let pixels = if self.target == (self.w, self.h) { full } else { pixels::area(&full, (0.0, 0.0, self.w as f64, self.h as f64), self.target.0, self.target.1, 1) };
+                    *last = Some((f.dispose, (fx, fy, fw, fh)));
+                    let pixels = if self.target == (cw, ch) {
+                        let mut p = self.canvas.clone();
+                        p.opaque = p.px.iter().all(|v| v >> 24 == 255);
+                        p
+                    } else {
+                        let mut p = pixels::area(&self.canvas, (0.0, 0.0, cw as f64, ch as f64), self.target.0, self.target.1, self.threads);
+                        p.opaque = p.px.iter().all(|v| v >> 24 == 255);
+                        p
+                    };
                     return Some(Frame { pixels, delay });
                 }
-                Ok(None) | Err(_) if attempt == 0 => {
+                Ok(None) | Err(_) if attempt == 0 && restart => {
                     match &mut self.loops_left {
                         Some(0) => return None,
                         Some(n) => *n -= 1,
                         None => {}
                     }
                     self.dec = open_gif(&self.path).ok()?;
-                    self.canvas.fill(0);
+                    self.canvas.px.fill(0);
                     self.saved = None;
                     self.last = None;
                 }
@@ -121,27 +138,9 @@ impl Gif {
         }
         None
     }
-
-    fn undo_last(&mut self) {
-        match self.last.take() {
-            Some((gif::DisposalMethod::Background, (x, y, w, h))) => {
-                for row in y..(y + h).min(self.h) {
-                    let a = (row * self.w + x.min(self.w)) as usize;
-                    let b = (row * self.w + (x + w).min(self.w)) as usize;
-                    self.canvas[a..b].fill(0);
-                }
-            }
-            Some((gif::DisposalMethod::Previous, _)) => {
-                if let Some(s) = self.saved.take() {
-                    self.canvas = s;
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
-pub fn decode_gif(path: &Path, info: &mut Info, _threads: usize, want: impl FnOnce(&Info) -> Want) -> Result<Decoded, String> {
+pub fn decode_gif(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&Info) -> Want) -> Result<Decoded, String> {
     let dec = open_gif(path)?;
     let (w, h) = (dec.width() as u32, dec.height() as u32);
     set_size(info, w, h, 1);
@@ -150,13 +149,13 @@ pub fn decode_gif(path: &Path, info: &mut Info, _threads: usize, want: impl FnOn
         gif::Repeat::Infinite => None,
         gif::Repeat::Finite(n) => Some(n),
     };
-    let mut g = Gif { path: path.to_path_buf(), dec, canvas: vec![0; w as usize * h as usize], saved: None, last: None, w, h, target, loops_left };
-    let first = g.step().ok_or("broken GIF (no frames)")?;
+    let mut g = Gif { path: path.to_path_buf(), dec, canvas: Pixels::new(w, h, false), saved: None, last: None, target, loops_left, threads };
+    let first = g.step(false).ok_or("broken GIF (no frames)")?;
     // A second frame means it moves; it waits in the channel for its turn.
-    let second = g.step();
+    let second = g.step(false);
     let anim = second.map(|second| {
         let mut pending = Some(second);
-        let rx = spawn(g, move |g| pending.take().or_else(|| g.step()));
+        let rx = spawn(g, move |g| pending.take().or_else(|| g.step(true)));
         Player { first_delay: first.delay, rx }
     });
     info.animated = anim.is_some();
@@ -184,16 +183,12 @@ impl Webp {
                 self.dec.read_frame(&mut self.buf).ok()?
             }
         };
-        Some(Frame { pixels: self.pixels(), delay: delay_of(ms) })
+        Some(Frame { pixels: self.pixels(1), delay: delay_of(ms) })
     }
 
-    fn pixels(&self) -> Pixels {
-        let p = if self.alpha {
-            pixels::rgba_rows(self.w, self.h, &self.buf)
-        } else {
-            Pixels { w: self.w, h: self.h, px: self.buf.chunks_exact(3).map(|c| pixels::argb(255, c[0] as u32, c[1] as u32, c[2] as u32)).collect(), opaque: true }
-        };
-        super::finish(p, self.target, self.o, 1)
+    fn pixels(&self, threads: usize) -> Pixels {
+        let p = pixels::from_bytes(&self.buf, self.w, self.h, if self.alpha { 4 } else { 3 }, self.target, threads);
+        exif::orient(p, self.o)
     }
 }
 
@@ -213,12 +208,8 @@ pub fn decode_webp(path: &Path, info: &mut Info, threads: usize, want: impl FnOn
     let mut wp = Webp { dec, buf: vec![0; size], w, h, target, o, alpha };
     if !animated {
         wp.dec.read_image(&mut wp.buf).map_err(|e| format!("broken WebP ({e})"))?;
-        let mut p = wp.pixels();
+        let p = wp.pixels(threads);
         drop(wp);
-        if alpha {
-            p.opaque = p.px.iter().all(|v| v >> 24 == 255);
-        }
-        let _ = threads;
         return Ok(Decoded { info: Info::default(), pixels: p, anim: None });
     }
     let first = wp.step().ok_or("broken WebP (no frames)")?;

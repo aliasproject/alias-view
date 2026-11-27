@@ -134,26 +134,6 @@ impl Text {
         true
     }
 
-    /// The fonts this has, the primary one first, for text in another size or style to start from.
-    pub fn fonts(&self) -> Vec<(PathBuf, u32)> {
-        self.faces.iter().map(|f| (f.path.clone(), f.index)).collect()
-    }
-
-    /// Replaces the primary font, as when the system's choice changed.
-    pub fn set_primary(&mut self, path: &Path, index: u32) -> bool {
-        let Some(data) = map_file(path) else { return false };
-        let Some(font) = FontRef::from_index(data, index as usize) else { return false };
-        let face = Face { data, offset: font.offset, key: font.key, path: path.to_path_buf(), index };
-        if self.faces.is_empty() {
-            self.faces.push(face);
-        } else {
-            self.faces[0] = face;
-        }
-        self.update_metrics();
-        self.reset_caches();
-        true
-    }
-
     fn update_metrics(&mut self) {
         let m = self.faces[0].font().metrics(&[]).scale(self.px);
         self.ascent = m.ascent;
@@ -325,11 +305,6 @@ impl Text {
         }
     }
 
-    pub fn draw_str(&mut self, canvas: &mut Canvas, s: &str, x: f32, y: i32, color: u32) {
-        let run = self.shape(s);
-        self.draw(canvas, &run, x, y, color);
-    }
-
     /// Draws text that must fit in `max_w`, cutting from the middle so the end of a
     /// file name (usually the extension or a number) stays visible.
     pub fn draw_fitted(&mut self, canvas: &mut Canvas, s: &str, x: f32, y: i32, max_w: f32, color: u32) {
@@ -385,22 +360,6 @@ impl Text {
     fn next_x(&self, run: &Run, i: usize) -> f32 {
         run.glyphs.get(i + 1).map_or(run.width, |g| g.x)
     }
-
-    /// Byte offset in `s` nearest to `x` from the start of the text, for clicks in a field.
-    pub fn offset_at(&mut self, s: &str, x: f32) -> usize {
-        let mut best = (0usize, f32::MAX);
-        // Not before a mark or joiner: that would split a character from its accent.
-        let mut ends: Vec<usize> = s.char_indices().filter(|&(_, c)| !joins_previous(c)).map(|(i, _)| i).collect();
-        ends.push(s.len());
-        for i in ends {
-            let w = self.measure(&s[..i]);
-            let d = (w - x).abs();
-            if d <= best.1 {
-                best = (i, d);
-            }
-        }
-        best.0
-    }
 }
 
 /// Characters that stay attached to the one before them.
@@ -434,11 +393,6 @@ fn parse_fc_match(text: &str) -> Option<(PathBuf, u32)> {
         return None;
     }
     Some((PathBuf::from(file), index.trim().parse().unwrap_or(0)))
-}
-
-/// Whether the font in `bytes` has a glyph for `ch`.
-pub fn font_has(bytes: &[u8], index: u32, ch: char) -> bool {
-    FontRef::from_index(bytes, index as usize).is_some_and(|f| f.charmap().map(ch) != 0)
 }
 
 /// The interface's font: the desktop's monospace font, which aliasOS's font menu
@@ -489,7 +443,7 @@ mod tests {
         let mut t = Text::new(14.0, false);
         let mut px = vec![0u32; 100];
         let mut c = Canvas::new(&mut px, 10, 10);
-        t.draw_str(&mut c, "photo.jpg", 0.0, 8, 0xffffff);
+        t.draw_fitted(&mut c, "photo.jpg", 0.0, 8, 10.0, 0xffffff);
         assert_eq!(t.measure("x"), 0.0);
     }
 

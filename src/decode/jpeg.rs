@@ -296,7 +296,7 @@ impl Jpeg {
             }
             let seg = &d[i + 2..i + len];
             match m {
-                0xC0 | 0xC1 | 0xC2 => {
+                0xC0..=0xC2 => {
                     if seg.len() < 6 {
                         return Err(Error::Invalid("short frame header"));
                     }
@@ -386,7 +386,7 @@ impl Jpeg {
     fn is_rgb(&self) -> bool {
         match self.adobe {
             Some(t) => t == 0 && self.comps.len() == 3,
-            None => !self.jfif && self.comps.len() == 3 && self.comps.iter().map(|c| c.id).eq([b'R', b'G', b'B']),
+            None => !self.jfif && self.comps.len() == 3 && self.comps.iter().map(|c| c.id).eq(*b"RGB"),
         }
     }
 
@@ -468,7 +468,8 @@ impl Jpeg {
     fn colour(&self, lay: &Layout, samples: &[u8], n: u32, target: (u32, u32), threads: usize) -> crate::pixels::Pixels {
         let (w, h) = self.scaled_size(n);
         let bpm = lay.slots.len();
-        let nn = (n * n) as usize;
+        let nn = n as usize * n as usize;
+        let nz = n as usize;
         // For each scan component, its first slot in the MCU.
         let mut first = vec![0usize; self.scan.len()];
         for (i, s) in lay.slots.iter().enumerate().rev() {
@@ -476,53 +477,102 @@ impl Jpeg {
         }
         let single = self.scan.len() == 1;
         let rgb = self.is_rgb();
-        let (hmax, vmax) = if single { (1, 1) } else { (self.hmax, self.vmax) };
-        // An MCU is a tile of tw x th pixels. For each component and each pixel of the
-        // tile, where its sample sits among the MCU's samples.
-        let (tw, th) = ((hmax * n) as usize, (vmax * n) as usize);
-        let offs: Vec<Vec<u32>> = lay
-            .hv
-            .iter()
-            .enumerate()
-            .map(|(ci, &(ch, cv))| {
-                (0..th * tw)
-                    .map(|i| {
-                        let (xin, yin) = ((i % tw) as u32, (i / tw) as u32);
-                        let (cx, cy) = (xin * ch / hmax, yin * cv / vmax);
-                        let slot = first[ci] as u32 + (cy / n) * ch + cx / n;
-                        slot * nn as u32 + (cy % n) * n + cx % n
-                    })
-                    .collect()
-            })
-            .collect();
-        let wz = w as usize;
+        let (hmax, vmax) = if single { (1, 1) } else { (self.hmax as usize, self.vmax as usize) };
         let mcu_size = bpm * nn;
         let mcux = lay.mcux as usize;
-        let row = move |y: u32, line: &mut [u32]| {
+        // A sample's place among the blocks splits into a part from its column and a part
+        // from its row, so each is worked out once per column and once per row.
+        let col_part = |ch: usize, sx: usize| {
+            let bx = sx / nz;
+            (bx / ch) * mcu_size + (bx % ch) * nn + sx % nz
+        };
+        let row_part = |c: usize, ch: usize, cv: usize, sy: usize| {
+            let by = sy / nz;
+            (by / cv) * mcux * mcu_size + (by % cv) * ch * nn + (sy % nz) * nz + first[c] * nn
+        };
+        // Where each output pixel's samples come from, per component: two columns and the
+        // weight of the second, in 256ths. A component at full resolution has one column.
+        // Subsampled ones are interpolated between the nearest samples, centred the way
+        // JFIF places them, rather than repeated in blocks.
+        struct Comp {
+            ch: usize,
+            cv: usize,
+            full: bool,
+            cols: Vec<(u32, u32, u16)>,
+            rows_len: usize,
+        }
+        let comps: Vec<Comp> = lay
+            .hv
+            .iter()
+            .map(|&(ch, cv)| {
+                let (ch, cv) = (ch as usize, cv as usize);
+                let full = ch == hmax && cv == vmax;
+                let cw = (w as usize * ch).div_ceil(hmax).max(1);
+                let rows_len = (h as usize * cv).div_ceil(vmax).max(1);
+                let cols = (0..w as usize)
+                    .map(|x| {
+                        if full {
+                            let c = col_part(ch, x) as u32;
+                            return (c, c, 0);
+                        }
+                        let fx = ((x as f64 + 0.5) * ch as f64 / hmax as f64 - 0.5).max(0.0);
+                        let x0 = (fx.floor() as usize).min(cw - 1);
+                        let x1 = (x0 + 1).min(cw - 1);
+                        (col_part(ch, x0) as u32, col_part(ch, x1) as u32, ((fx - x0 as f64).min(1.0) * 256.0) as u16)
+                    })
+                    .collect();
+                Comp { ch, cv, full, cols, rows_len }
+            })
+            .collect();
+        let all_full = comps.iter().all(|c| c.full);
+        let wz = w as usize;
+        let at = |i: usize| *samples.get(i).unwrap_or(&128) as u32;
+        let row = |y: u32, line: &mut [u32]| {
             let y = y as usize;
-            let (my, yin) = (y / th, y % th);
-            let row_base = my * mcux * mcu_size;
-            let tile_row = yin * tw;
-            for (mx, tile) in line[..wz].chunks_mut(tw).enumerate() {
-                let base = row_base + mx * mcu_size;
-                let Some(m) = samples.get(base..base + mcu_size) else { break };
-                let at = |c: usize, i: usize| m[offs[c][tile_row + i] as usize];
-                match (offs.len(), rgb) {
-                    (1, _) => {
-                        for (i, p) in tile.iter_mut().enumerate() {
-                            let v = at(0, i) as u32;
-                            *p = crate::pixels::argb(255, v, v, v);
-                        }
+            let mut rows = [(0usize, 0usize, 0u32); 3];
+            for (ci, c) in comps.iter().enumerate().take(3) {
+                rows[ci] = if c.full {
+                    let r = row_part(ci, c.ch, c.cv, y);
+                    (r, r, 0)
+                } else {
+                    let fy = ((y as f64 + 0.5) * c.cv as f64 / vmax as f64 - 0.5).max(0.0);
+                    let y0 = (fy.floor() as usize).min(c.rows_len - 1);
+                    let y1 = (y0 + 1).min(c.rows_len - 1);
+                    (row_part(ci, c.ch, c.cv, y0), row_part(ci, c.ch, c.cv, y1), ((fy - y0 as f64).min(1.0) * 256.0) as u32)
+                };
+            }
+            let sample = |ci: usize, x: usize| -> u32 {
+                let c = &comps[ci];
+                let (c0, c1, wx) = c.cols[x];
+                let (r0, r1, wy) = rows[ci];
+                if c.full {
+                    return at(r0 + c0 as usize);
+                }
+                let wx = wx as u32;
+                let top = at(r0 + c0 as usize) * (256 - wx) + at(r0 + c1 as usize) * wx;
+                let bottom = at(r1 + c0 as usize) * (256 - wx) + at(r1 + c1 as usize) * wx;
+                (top * (256 - wy) + bottom * wy + 32768) >> 16
+            };
+            let line = &mut line[..wz];
+            match (comps.len(), rgb) {
+                (1, _) => {
+                    for (x, p) in line.iter_mut().enumerate() {
+                        let v = at(rows[0].0 + comps[0].cols[x].0 as usize);
+                        *p = crate::pixels::argb(255, v, v, v);
                     }
-                    (_, true) => {
-                        for (i, p) in tile.iter_mut().enumerate() {
-                            *p = crate::pixels::argb(255, at(0, i) as u32, at(1, i) as u32, at(2, i) as u32);
-                        }
+                }
+                _ if all_full => {
+                    let (c0, c1, c2) = (&comps[0].cols, &comps[1].cols, &comps[2].cols);
+                    let (r0, r1, r2) = (rows[0].0, rows[1].0, rows[2].0);
+                    for (x, p) in line.iter_mut().enumerate() {
+                        let (a, b, c) = (at(r0 + c0[x].0 as usize), at(r1 + c1[x].0 as usize), at(r2 + c2[x].0 as usize));
+                        *p = if rgb { crate::pixels::argb(255, a, b, c) } else { ycc(a as u8, b as u8, c as u8) };
                     }
-                    _ => {
-                        for (i, p) in tile.iter_mut().enumerate() {
-                            *p = ycc(at(0, i), at(1, i), at(2, i));
-                        }
+                }
+                _ => {
+                    for (x, p) in line.iter_mut().enumerate() {
+                        let (a, b, c) = (sample(0, x), sample(1, x), sample(2, x));
+                        *p = if rgb { crate::pixels::argb(255, a, b, c) } else { ycc(a as u8, b as u8, c as u8) };
                     }
                 }
             }
@@ -947,16 +997,13 @@ fn decode_blind(ctx: &Ctx, total: u64, n: u32, k: usize, qt: &[&[u16; 64]], idct
         }
         if let Some(mi) = found {
             let (_, _, preds, local) = piece.marks[mi];
-            let mut delta = [0i16; 4];
-            for c in 0..4 {
-                delta[c] = cur.preds[c].wrapping_sub(preds[c]);
-            }
+            let delta: [i16; 4] = std::array::from_fn(|c| cur.preds[c].wrapping_sub(preds[c]));
             let len = (piece.count - local).min(total - g);
             parts.push(Part { start: g, len, from: cur, coefs: keep.map(|_| (p, local as usize)), delta });
             g += len;
             cur = piece.end;
-            for c in 0..4 {
-                cur.preds[c] = cur.preds[c].wrapping_add(delta[c]);
+            for (p, d) in cur.preds.iter_mut().zip(delta) {
+                *p = p.wrapping_add(d);
             }
         }
     }
@@ -1129,11 +1176,7 @@ impl Idct {
                 continue;
             }
             for x in 0..n {
-                let mut s = 0.0;
-                for u in 0..n {
-                    s += self.m[x * 8 + u] * row[u];
-                }
-                t[v * 8 + x] = s;
+                t[v * 8 + x] = self.m[x * 8..x * 8 + n].iter().zip(&row[..n]).map(|(m, c)| m * c).sum();
             }
         }
         for y in 0..n {
@@ -1145,5 +1188,155 @@ impl Idct {
                 out[y * n + x] = (s + 128.5).clamp(0.0, 255.0) as u8;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
+
+    /// A picture with detail everywhere, so every block has coefficients to get wrong.
+    fn picture(w: u32, h: u32) -> Vec<u8> {
+        let mut seed = 0x2545_f491_u32;
+        let mut v = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let n = seed & 31;
+                v.extend_from_slice(&[((x * 255 / w) + n).min(255) as u8, ((y * 255 / h) + n).min(255) as u8, (((x + y) * 3) % 256) as u8]);
+            }
+        }
+        v
+    }
+
+    fn encode(w: u32, h: u32, sampling: SamplingFactor, restart: Option<u16>, gray: bool) -> Vec<u8> {
+        let rgb = picture(w, h);
+        let mut out = Vec::new();
+        let mut e = Encoder::new(&mut out, 90);
+        e.set_sampling_factor(sampling);
+        if let Some(r) = restart {
+            e.set_restart_interval(r);
+        }
+        if gray {
+            let luma: Vec<u8> = rgb.chunks(3).map(|c| c[1]).collect();
+            e.encode(&luma, w as u16, h as u16, ColorType::Luma).unwrap();
+        } else {
+            e.encode(&rgb, w as u16, h as u16, ColorType::Rgb).unwrap();
+        }
+        out
+    }
+
+    fn reference(data: &[u8], w: u32, h: u32) -> Vec<[u8; 3]> {
+        let mut d = jpeg_decoder::Decoder::new(data);
+        d.read_info().unwrap();
+        d.scale(w as u16, h as u16).unwrap();
+        let px = d.decode().unwrap();
+        let info = d.info().unwrap();
+        assert_eq!((info.width as u32, info.height as u32), (w, h));
+        match info.pixel_format {
+            jpeg_decoder::PixelFormat::L8 => px.iter().map(|&v| [v, v, v]).collect(),
+            _ => px.chunks(3).map(|c| [c[0], c[1], c[2]]).collect(),
+        }
+    }
+
+    fn psnr(mine: &crate::pixels::Pixels, theirs: &[[u8; 3]]) -> f64 {
+        let mut se = 0f64;
+        for (p, t) in mine.px.iter().zip(theirs) {
+            for (c, shift) in [16, 8, 0].iter().enumerate() {
+                let d = ((p >> shift) & 255) as f64 - t[c] as f64;
+                se += d * d;
+            }
+        }
+        let mse = se / (theirs.len() as f64 * 3.0);
+        10.0 * (255.0 * 255.0 / mse.max(1e-9)).log10()
+    }
+
+    #[test]
+    fn matches_the_reference_decoder_at_every_scale_and_sampling() {
+        let samplings = [SamplingFactor::R_4_4_4, SamplingFactor::R_4_2_0, SamplingFactor::R_4_2_2, SamplingFactor::R_4_4_0];
+        for (si, sampling) in samplings.into_iter().enumerate() {
+            for restart in [None, Some(5)] {
+                for (w, h) in [(333, 217), (64, 48)] {
+                    let data = encode(w, h, sampling, restart, false);
+                    let j = Jpeg::parse(&data).unwrap();
+                    for n in [1, 2, 4, 8] {
+                        let size = j.scaled_size(n);
+                        let mine = j.decode(&data, n, size, 4).unwrap();
+                        assert_eq!((mine.w, mine.h), size);
+                        let p = psnr(&mine, &reference(&data, size.0, size.1));
+                        // Rounding differs a little from the reference; anything misplaced
+                        // would be far below this.
+                        let floor = 40.0;
+                        assert!(p > floor, "sampling {si} restart {restart:?} {w}x{h} n={n}: {p:.1} dB");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grey_and_odd_sizes_decode() {
+        let data = encode(97, 31, SamplingFactor::R_4_4_4, None, true);
+        let j = Jpeg::parse(&data).unwrap();
+        let mine = j.decode(&data, 8, (97, 31), 2).unwrap();
+        assert!(psnr(&mine, &reference(&data, 97, 31)) > 40.0);
+    }
+
+    #[test]
+    fn the_seams_between_blind_pieces_join_exactly() {
+        // Big and noisy enough for many pieces: every thread count must agree to the byte.
+        let data = encode(1200, 900, SamplingFactor::R_4_2_0, None, false);
+        assert!(data.len() > 64 * 32768 / 8, "{} bytes is too few pieces", data.len());
+        let j = Jpeg::parse(&data).unwrap();
+        for n in [2, 8] {
+            let one = j.decode(&data, n, j.scaled_size(n), 1).unwrap();
+            for threads in [3, 8, 32] {
+                let many = j.decode(&data, n, j.scaled_size(n), threads).unwrap();
+                assert!(one.px == many.px, "n={n}, {threads} threads differ from one");
+            }
+        }
+    }
+
+    #[test]
+    fn progressive_goes_to_the_general_decoder() {
+        let rgb = picture(64, 64);
+        let mut out = Vec::new();
+        let mut e = Encoder::new(&mut out, 90);
+        e.set_progressive(true);
+        e.encode(&rgb, 64, 64, ColorType::Rgb).unwrap();
+        assert_eq!(Jpeg::parse(&out).err(), Some(Error::Unsupported("progressive")));
+        assert_eq!(Jpeg::header_only(&out).unwrap().width, 64);
+    }
+
+    #[test]
+    fn broken_files_fail_or_decode_garbage_without_panicking() {
+        let data = encode(200, 150, SamplingFactor::R_4_2_0, None, false);
+        for cut in [3, 50, 300, data.len() / 2, data.len() - 3] {
+            if let Ok(j) = Jpeg::parse(&data[..cut]) {
+                let _ = j.decode(&data[..cut], 2, (50, 38), 4);
+            }
+        }
+        let mut flipped = data.clone();
+        for i in (700..flipped.len() - 2).step_by(97) {
+            flipped[i] ^= 0x5a;
+        }
+        if let Ok(j) = Jpeg::parse(&flipped) {
+            let _ = j.decode(&flipped, 8, (200, 150), 4);
+        }
+        assert!(Jpeg::parse(b"not a jpeg").is_err());
+    }
+
+    #[test]
+    fn scale_picks_the_smallest_big_enough() {
+        let data = encode(64, 48, SamplingFactor::R_4_4_4, None, false);
+        let j = Jpeg::parse(&data).unwrap();
+        assert_eq!(j.scale_for(8, 6), 1);
+        assert_eq!(j.scale_for(16, 12), 2);
+        assert_eq!(j.scale_for(17, 12), 3);
+        assert_eq!(j.scale_for(64, 48), 8);
+        assert_eq!(j.scale_for(1000, 1000), 8);
     }
 }

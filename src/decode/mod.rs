@@ -221,11 +221,13 @@ fn decode_jpeg(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&
             let (w, h) = (i.width as u32, i.height as u32);
             let px: Vec<u32> = match i.pixel_format {
                 jpeg_decoder::PixelFormat::L8 => raw.iter().map(|&v| pixels::argb(255, v as u32, v as u32, v as u32)).collect(),
-                jpeg_decoder::PixelFormat::L16 => raw.chunks_exact(2).map(|c| pixels::argb(255, c[0] as u32, c[0] as u32, c[0] as u32)).collect(),
-                jpeg_decoder::PixelFormat::RGB24 => raw.chunks_exact(3).map(|c| pixels::argb(255, c[0] as u32, c[1] as u32, c[2] as u32)).collect(),
+                jpeg_decoder::PixelFormat::L16 => raw.as_chunks::<2>().0.iter().map(|c| pixels::argb(255, c[0] as u32, c[0] as u32, c[0] as u32)).collect(),
+                jpeg_decoder::PixelFormat::RGB24 => raw.as_chunks::<3>().0.iter().map(|c| pixels::argb(255, c[0] as u32, c[1] as u32, c[2] as u32)).collect(),
                 // Adobe's CMYK is stored inverted.
                 jpeg_decoder::PixelFormat::CMYK32 => raw
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|c| {
                         let k = c[3] as u32;
                         pixels::argb(255, c[0] as u32 * k / 255, c[1] as u32 * k / 255, c[2] as u32 * k / 255)
@@ -257,9 +259,9 @@ fn decode_png(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
         out.clear();
         match color {
             png::ColorType::Grayscale => out.extend(row.iter().map(|&v| pixels::argb(255, v as u32, v as u32, v as u32))),
-            png::ColorType::GrayscaleAlpha => out.extend(row.chunks_exact(2).map(|c| pixels::from_rgba(c[0], c[0], c[0], c[1]))),
-            png::ColorType::Rgb => out.extend(row.chunks_exact(3).map(|c| pixels::argb(255, c[0] as u32, c[1] as u32, c[2] as u32))),
-            _ => out.extend(row.chunks_exact(4).map(|c| pixels::from_rgba(c[0], c[1], c[2], c[3]))),
+            png::ColorType::GrayscaleAlpha => out.extend(row.as_chunks::<2>().0.iter().map(|c| pixels::from_rgba(c[0], c[0], c[0], c[1]))),
+            png::ColorType::Rgb => out.extend(row.as_chunks::<3>().0.iter().map(|c| pixels::argb(255, c[0] as u32, c[1] as u32, c[2] as u32))),
+            _ => out.extend(row.as_chunks::<4>().0.iter().map(|c| pixels::from_rgba(c[0], c[1], c[2], c[3]))),
         }
     };
     let mut line = Vec::with_capacity(w as usize);
@@ -316,10 +318,16 @@ fn decode_image_crate(path: &Path, format: Format, info: &mut Info, threads: usi
     set_size(info, w, h, o);
     let target = stored_box(want(info), w, h, o);
     let img = image::DynamicImage::from_decoder(dec).map_err(|e| format!("broken {} ({e})", format.name()))?;
-    let rgba = img.into_rgba8();
-    let p = pixels::rgba_rows(w, h, rgba.as_raw());
-    drop(rgba);
-    Ok(still(finish(p, target, o, threads)))
+    // Straight from the decoder's own layout where it's 8-bit; anything else converts.
+    let p = match &img {
+        image::DynamicImage::ImageLuma8(b) => pixels::from_bytes(b.as_raw(), w, h, 1, target, threads),
+        image::DynamicImage::ImageLumaA8(b) => pixels::from_bytes(b.as_raw(), w, h, 2, target, threads),
+        image::DynamicImage::ImageRgb8(b) => pixels::from_bytes(b.as_raw(), w, h, 3, target, threads),
+        image::DynamicImage::ImageRgba8(b) => pixels::from_bytes(b.as_raw(), w, h, 4, target, threads),
+        other => pixels::from_bytes(other.to_rgba8().as_raw(), w, h, 4, target, threads),
+    };
+    drop(img);
+    Ok(still(exif::orient(p, o)))
 }
 
 fn orientation_number(o: image::metadata::Orientation) -> u8 {
@@ -345,18 +353,34 @@ fn decode_jxl(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
     let render = image.render_frame(0).map_err(|e| format!("broken JPEG XL ({e})"))?;
     let mut stream = render.stream();
     let channels = stream.channels() as usize;
-    let mut buf = vec![0u8; w as usize * h as usize * channels];
-    stream.write_to_buffer(&mut buf);
+    // A row at a time from jxl-oxide's own buffers into the shrinker: no 8-bit copy of
+    // the whole picture is made on top of its own.
+    let mut line = vec![0u8; w as usize * channels];
+    let mut px = vec![0u32; w as usize];
+    let mut shrink = (target != (w, h)).then(|| RowShrinker::new(w, h, target.0, target.1));
+    let mut full = if shrink.is_none() { Vec::with_capacity(w as usize * h as usize) } else { Vec::new() };
+    for _ in 0..h {
+        if stream.write_to_buffer(&mut line) < line.len() {
+            break;
+        }
+        let row = pixels::from_bytes(&line, w, 1, channels, (w, 1), 1);
+        px.copy_from_slice(&row.px);
+        match &mut shrink {
+            Some(s) => s.push(&px),
+            None => full.extend_from_slice(&px),
+        }
+    }
     drop(render);
-    let px: Vec<u32> = match channels {
-        1 => buf.iter().map(|&v| pixels::argb(255, v as u32, v as u32, v as u32)).collect(),
-        2 => buf.chunks_exact(2).map(|c| pixels::from_rgba(c[0], c[0], c[0], c[1])).collect(),
-        3 => buf.chunks_exact(3).map(|c| pixels::argb(255, c[0] as u32, c[1] as u32, c[2] as u32)).collect(),
-        _ => buf.chunks_exact(channels).map(|c| pixels::from_rgba(c[0], c[1], c[2], c[3])).collect(),
+    let mut p = match shrink {
+        Some(s) => s.finish(),
+        None => {
+            full.resize(w as usize * h as usize, 0);
+            Pixels { w, h, px: full, opaque: true }
+        }
     };
-    drop(buf);
-    let opaque = channels == 1 || channels == 3 || px.iter().all(|p| p >> 24 == 255);
-    Ok(still(finish(Pixels { w, h, px, opaque }, target, 1, threads)))
+    p.opaque = channels % 2 == 1 || p.px.iter().all(|v| v >> 24 == 255);
+    let _ = threads;
+    Ok(still(p))
 }
 
 fn decode_svg(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want) -> Result<Decoded, String> {
@@ -401,7 +425,9 @@ fn decode_svg(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want) ->
     let mut opaque = true;
     let px = pixmap
         .data()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| {
             opaque &= c[3] == 255;
             pixels::argb(c[3] as u32, c[0] as u32, c[1] as u32, c[2] as u32)

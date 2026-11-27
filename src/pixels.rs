@@ -15,10 +15,6 @@ impl Pixels {
         Self { w, h, px: vec![0; w as usize * h as usize], opaque }
     }
 
-    pub fn bytes(&self) -> usize {
-        self.px.len() * 4
-    }
-
     pub fn row(&self, y: u32) -> &[u32] {
         let w = self.w as usize;
         &self.px[y as usize * w..(y as usize + 1) * w]
@@ -50,20 +46,6 @@ pub fn to_rgba(p: u32) -> [u8; 4] {
     }
     let un = |c: u32| ((c * 255 + a / 2) / a).min(255) as u8;
     [un((p >> 16) & 255), un((p >> 8) & 255), un(p & 255), a as u8]
-}
-
-/// Converts whole rows of straight RGBA bytes, the layout most decoders give.
-pub fn rgba_rows(w: u32, h: u32, rgba: &[u8]) -> Pixels {
-    let mut opaque = true;
-    let px: Vec<u32> = rgba
-        .chunks_exact(4)
-        .take(w as usize * h as usize)
-        .map(|c| {
-            opaque &= c[3] == 255;
-            from_rgba(c[0], c[1], c[2], c[3])
-        })
-        .collect();
-    Pixels { w, h, px, opaque }
 }
 
 /// How one destination pixel along an axis averages the source: the source pixels it
@@ -113,6 +95,32 @@ pub fn area_into(src: &Pixels, region: (f64, f64, f64, f64), out: &mut [u32], dw
     area_from(&copy, src.w, src.h, region, out, dw, dh, threads);
 }
 
+/// Makes a picture of `target` size from 8-bit samples, 1 to 4 per pixel (grey, grey
+/// and alpha, RGB, RGBA), converting a row at a time as it shrinks, so the decoder's
+/// buffer is the only full-size copy.
+pub fn from_bytes(buf: &[u8], w: u32, h: u32, channels: usize, target: (u32, u32), threads: usize) -> Pixels {
+    let stride = w as usize * channels;
+    let row = |y: u32, out: &mut [u32]| {
+        let line = &buf[y as usize * stride..][..stride];
+        match channels {
+            1 => out.iter_mut().zip(line).for_each(|(p, &v)| *p = argb(255, v as u32, v as u32, v as u32)),
+            2 => out.iter_mut().zip(line.as_chunks::<2>().0).for_each(|(p, c)| *p = from_rgba(c[0], c[0], c[0], c[1])),
+            3 => out.iter_mut().zip(line.as_chunks::<3>().0).for_each(|(p, c)| *p = argb(255, c[0] as u32, c[1] as u32, c[2] as u32)),
+            _ => out.iter_mut().zip(line.chunks_exact(channels)).for_each(|(p, c)| *p = from_rgba(c[0], c[1], c[2], c[3])),
+        }
+    };
+    let mut out = Pixels::new(target.0, target.1, true);
+    if target == (w, h) {
+        for (y, line) in out.px.chunks_mut(w.max(1) as usize).enumerate() {
+            row(y as u32, line);
+        }
+    } else {
+        area_from(&row, w, h, (0.0, 0.0, w as f64, h as f64), &mut out.px, target.0, target.1, threads);
+    }
+    out.opaque = channels % 2 == 1 || out.px.iter().all(|p| p >> 24 == 255);
+    out
+}
+
 /// Area averaging from a picture that's made a row at a time by `row(y, buf)`, so a
 /// decoder's own layout (YCbCr planes, say) never has to become a whole RGB picture.
 #[allow(clippy::too_many_arguments)]
@@ -151,7 +159,7 @@ pub fn area_from(row: &(dyn Fn(u32, &mut [u32]) + Sync), sw: u32, sh: u32, regio
                             *a += h * wy;
                         }
                     }
-                    for (p, c) in line.iter_mut().zip(acc.chunks_exact(4)) {
+                    for (p, c) in line.iter_mut().zip(acc.as_chunks::<4>().0.iter()) {
                         let q = |v: f32| (v + 0.5).clamp(0.0, 255.0) as u32;
                         *p = argb(q(c[0]), q(c[1]), q(c[2]), q(c[3]));
                     }
@@ -167,7 +175,7 @@ pub fn area_from(row: &(dyn Fn(u32, &mut [u32]) + Sync), sw: u32, sh: u32, regio
 }
 
 fn horizontal(row: &[u32], xs: &[Span], out: &mut [f32]) {
-    for (x, o) in xs.iter().zip(out.chunks_exact_mut(4)) {
+    for (x, o) in xs.iter().zip(out.as_chunks_mut::<4>().0.iter_mut()) {
         let (mut a, mut r, mut g, mut b) = (0f32, 0f32, 0f32, 0f32);
         for (k, w) in x.weights.iter().enumerate() {
             let p = row[(x.start as usize + k).min(row.len() - 1)];
@@ -178,15 +186,6 @@ fn horizontal(row: &[u32], xs: &[Span], out: &mut [f32]) {
         }
         o.copy_from_slice(&[a, r, g, b]);
     }
-}
-
-/// Shrinks a whole picture to fit `max_w`x`max_h`, keeping its shape. Never enlarges.
-pub fn fit_down(src: Pixels, max_w: u32, max_h: u32, threads: usize) -> Pixels {
-    let (w, h) = crate::view::fit_size(src.w, src.h, max_w, max_h);
-    if (w, h) == (src.w, src.h) {
-        return src;
-    }
-    area(&src, (0.0, 0.0, src.w as f64, src.h as f64), w, h, threads)
 }
 
 /// Builds a picture row by row as a decoder hands rows over, shrinking as it goes, so a
@@ -247,7 +246,7 @@ impl RowShrinker {
         let acc = self.open.pop_front().unwrap_or_else(|| vec![0.0; self.hrow.len()]);
         let line = &mut self.out.px[self.dy * w..(self.dy + 1) * w];
         let mut opaque = true;
-        for (p, c) in line.iter_mut().zip(acc.chunks_exact(4)) {
+        for (p, c) in line.iter_mut().zip(acc.as_chunks::<4>().0.iter()) {
             let q = |v: f32| (v + 0.5).clamp(0.0, 255.0) as u32;
             *p = argb(q(c[0]), q(c[1]), q(c[2]), q(c[3]));
             opaque &= (*p >> 24) == 255;
