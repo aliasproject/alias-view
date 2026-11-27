@@ -105,7 +105,10 @@ pub struct Output {
     pub name: u32,
     pub mode: (i32, i32),
     pub scale: i32,
-    /// Logical size from xdg-output, which includes fractional scaling.
+    /// Turned a quarter either way, so the mode, which is the panel's own, has width and
+    /// height the other way round from the desktop.
+    pub turned: bool,
+    /// Logical size from xdg-output, which includes fractional scaling and the turn.
     pub logical: Option<(i32, i32)>,
     wl: Option<wl_output::WlOutput>,
     xdg: bool,
@@ -114,11 +117,12 @@ pub struct Output {
 impl Output {
     /// Logical size and the scale it implies.
     pub fn logical_and_scale(&self) -> ((i32, i32), f64) {
+        let mode = if self.turned { (self.mode.1, self.mode.0) } else { self.mode };
         match self.logical {
-            Some((w, h)) if w > 0 && h > 0 && self.mode.0 > 0 => ((w, h), self.mode.0 as f64 / w as f64),
+            Some((w, h)) if w > 0 && h > 0 && mode.0 > 0 => ((w, h), mode.0 as f64 / w as f64),
             _ => {
                 let s = self.scale.max(1);
-                ((self.mode.0 / s, self.mode.1 / s), s as f64)
+                ((mode.0 / s, mode.1 / s), s as f64)
             }
         }
     }
@@ -595,6 +599,10 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
         match e {
             wl_output::Event::Mode { flags: WEnum::Value(f), width, height, .. } if f.contains(wl_output::Mode::Current) => o.mode = (width, height),
             wl_output::Event::Scale { factor } => o.scale = factor,
+            wl_output::Event::Geometry { transform: WEnum::Value(t), .. } => {
+                use wl_output::Transform as T;
+                o.turned = matches!(t, T::_90 | T::_270 | T::Flipped90 | T::Flipped270);
+            }
             _ => {}
         }
     }
@@ -882,5 +890,22 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for State {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turned_screen_has_its_mode_the_other_way_round() {
+        // A 3840x2160 panel at scale 1.5, stood on its side.
+        let o = Output { mode: (3840, 2160), scale: 2, turned: true, logical: Some((1440, 2560)), ..Default::default() };
+        assert_eq!(o.logical_and_scale(), ((1440, 2560), 1.5));
+        let flat = Output { mode: (3840, 2160), scale: 2, logical: Some((2560, 1440)), ..Default::default() };
+        assert_eq!(flat.logical_and_scale(), ((2560, 1440), 1.5));
+        // Without xdg-output: the integer scale, and still the right way up.
+        let bare = Output { mode: (1920, 1080), scale: 1, turned: true, ..Default::default() };
+        assert_eq!(bare.logical_and_scale(), ((1080, 1920), 1.0));
     }
 }
