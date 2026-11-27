@@ -60,3 +60,7 @@
 12. **HEIC orientation.** HEIF says a file's `irot`/`imir` boxes are its orientation and
     EXIF's tag is to be ignored, and libheif applies them. A file whose EXIF says
     otherwise shows as HEIF says. Fine?
+13. **A design token file?** The house rule is one `design/tokens.json` per app with a
+    generator. aliasview's colours come from the aliasOS theme at run time, as Gannet's
+    do, and its few sizes are constants in `src/ui.rs`. Gannet has no token file either.
+    Add one for both, or leave it while the colours are the theme's?

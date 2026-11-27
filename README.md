@@ -151,6 +151,14 @@ latter's options.
   themselves to fit (two columns, or label above value), and a test checks the key list
   fits the smallest window at 100%, 125% and 200%.
 
+## Design values
+
+There's no `design/tokens.json` yet. Colours aren't fixed values here: like Gannet, the
+viewer takes them from the aliasOS theme at run time and derives the rest, held to
+WCAG AA (`src/theme.rs`). Sizes (margins, tile size, focus ring, minimum window) are
+constants at the top of `src/ui.rs` and `src/main.rs`. Whether to move them into a token
+file is in NOTES.md as a question.
+
 ## Layout
 
     src/main.rs            startup, the event loop, --headless-decode
