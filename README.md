@@ -35,6 +35,11 @@ JPEG, PNG, WebP (still and animated), GIF (animated), BMP, TIFF, ICO, AVIF, HEIC
 JPEG XL and SVG. EXIF orientation is applied for JPEG, WebP and TIFF; for HEIC and AVIF,
 libheif applies the file's own rotation and mirroring, which HEIF uses in place of EXIF's.
 
+Any picture up to 268 megapixels (2^28 pixels, 1 GiB decoded) opens at full size. A
+file that claims more is shown at screen size where its format allows that without
+holding the whole picture (baseline JPEG, PNG); zooming in then enlarges the screen
+copy and says why, and copying offers only the file itself.
+
 ## How it's fast
 
 Measured with `make startup` in a headless sway (1920x1080, pixman), three runs each, on

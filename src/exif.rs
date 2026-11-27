@@ -90,13 +90,13 @@ pub fn transposes(o: u8) -> bool {
 }
 
 /// Turns a picture as stored into the picture as meant to be seen.
-pub fn orient(p: Pixels, o: u8) -> Pixels {
+pub fn orient(p: Pixels, o: u8) -> Result<Pixels, String> {
     if o <= 1 || o > 8 {
-        return p;
+        return Ok(p);
     }
     let (w, h) = (p.w as usize, p.h as usize);
     let (dw, dh) = if transposes(o) { (h, w) } else { (w, h) };
-    let mut out = vec![0u32; w * h];
+    let mut out = crate::pixels::try_vec(0u32, w * h)?;
     for y in 0..dh {
         for x in 0..dw {
             // Where this displayed pixel was in the stored picture.
@@ -112,7 +112,7 @@ pub fn orient(p: Pixels, o: u8) -> Pixels {
             out[y * dw + x] = p.px[sy * w + sx];
         }
     }
-    Pixels { w: dw as u32, h: dh as u32, px: out, opaque: p.opaque }
+    Ok(Pixels { w: dw as u32, h: dh as u32, px: out, opaque: p.opaque })
 }
 
 #[cfg(test)]
@@ -218,7 +218,7 @@ mod tests {
             (8, 2, &[2, 12, 1, 11, 0, 10]),
         ];
         for (o, w, px) in expect {
-            let out = orient(sample(), o);
+            let out = orient(sample(), o).unwrap();
             assert_eq!((out.w, out.px.as_slice()), (w, px), "orientation {o}");
             assert_eq!(transposes(o), w == 2);
         }
@@ -226,8 +226,8 @@ mod tests {
 
     #[test]
     fn orientations_six_and_eight_undo_each_other() {
-        let there = orient(sample(), 6);
+        let there = orient(sample(), 6).unwrap();
         // 6 turns clockwise; turning that anticlockwise is 8.
-        assert_eq!(orient(there, 8).px, sample().px);
+        assert_eq!(orient(there, 8).unwrap().px, sample().px);
     }
 }

@@ -146,6 +146,13 @@ pub fn decode_with(path: &Path, threads: usize, want: impl FnOnce(&Info) -> Want
     Ok(d)
 }
 
+/// An empty buffer with room for `n` pixels, or an error where `with_capacity` would abort.
+fn reserved(n: usize) -> Result<Vec<u32>, String> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| pixels::NO_MEMORY.to_string())?;
+    Ok(v)
+}
+
 fn read_up_to(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut n = 0;
     while n < buf.len() {
@@ -188,8 +195,8 @@ fn apply_exif(info: &mut Info, e: &Exif) {
 }
 
 /// Brings a decoded picture to exactly the size wanted, then upright.
-fn finish(p: Pixels, target: (u32, u32), o: u8, threads: usize) -> Pixels {
-    let p = if (p.w, p.h) != target && target.0 <= p.w && target.1 <= p.h { pixels::area(&p, (0.0, 0.0, p.w as f64, p.h as f64), target.0, target.1, threads) } else { p };
+fn finish(p: Pixels, target: (u32, u32), o: u8, threads: usize) -> Result<Pixels, String> {
+    let p = if (p.w, p.h) != target && target.0 <= p.w && target.1 <= p.h { pixels::area(&p, (0.0, 0.0, p.w as f64, p.h as f64), target.0, target.1, threads)? } else { p };
     exif::orient(p, o)
 }
 
@@ -204,16 +211,24 @@ fn decode_jpeg(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&
     apply_exif(info, &ex);
     set_size(info, head.width, head.height, ex.orientation);
     let target = stored_box(want(info), head.width, head.height, ex.orientation);
+    pixels::check_size(target.0, target.1)?;
     match jpeg::Jpeg::parse(&data) {
         Ok(j) => {
             let n = j.scale_for(target.0, target.1);
-            let p = j.decode(&data, n, target, threads).map_err(|e| format!("broken JPEG ({e:?})"))?;
+            let p = j.decode(&data, n, target, threads).map_err(|e| match e {
+                jpeg::Error::TooBig => pixels::too_big(head.width, head.height),
+                jpeg::Error::NoMemory => pixels::NO_MEMORY.to_string(),
+                e => format!("broken JPEG ({e:?})"),
+            })?;
             drop(data);
-            Ok(still(finish(p, target, ex.orientation, threads)))
+            Ok(still(finish(p, target, ex.orientation, threads)?))
         }
         Err(_) => {
             // Progressive, CMYK and the rest: the general decoder, which can still scale.
+            // It holds every coefficient at full size, so the whole picture must fit.
+            pixels::check_size(head.width, head.height)?;
             let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(&data));
+            d.set_max_decoding_buffer_size(pixels::MAX_BYTES as usize);
             d.read_info().map_err(|e| format!("broken JPEG ({e})"))?;
             let _ = d.scale(target.0.min(u16::MAX as u32) as u16, target.1.min(u16::MAX as u32) as u16);
             let raw = d.decode().map_err(|e| format!("broken JPEG ({e})"))?;
@@ -236,7 +251,7 @@ fn decode_jpeg(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&
             };
             drop(raw);
             drop(data);
-            Ok(still(finish(Pixels { w, h, px, opaque: true }, target, ex.orientation, threads)))
+            Ok(still(finish(Pixels { w, h, px, opaque: true }, target, ex.orientation, threads)?))
         }
     }
 }
@@ -267,33 +282,35 @@ fn decode_png(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
     let mut line = Vec::with_capacity(w as usize);
     if interlaced {
         // Interlaced rows arrive out of order, so the whole picture has to be read first.
-        let mut buf = vec![0; reader.output_buffer_size().ok_or("PNG too big")?];
+        pixels::check_size(w, h)?;
+        let mut buf = pixels::try_vec(0, reader.output_buffer_size().ok_or("PNG too big")?)?;
         let fi = reader.next_frame(&mut buf).map_err(|e| format!("broken PNG ({e})"))?;
-        let mut px = Vec::with_capacity(w as usize * h as usize);
+        let mut px = reserved(w as usize * h as usize)?;
         for row in buf[..fi.buffer_size()].chunks_exact(fi.line_size) {
             to_px(row, &mut line);
             px.extend_from_slice(&line);
         }
         let opaque = px.iter().all(|p| p >> 24 == 255);
-        return Ok(still(finish(Pixels { w, h, px, opaque }, target, ex.orientation, threads)));
+        return Ok(still(finish(Pixels { w, h, px, opaque }, target, ex.orientation, threads)?));
     }
     // Row by row into the shrinker: a big PNG is never in memory at full size.
     if target == (w, h) {
-        let mut px = Vec::with_capacity(w as usize * h as usize);
+        pixels::check_size(w, h)?;
+        let mut px = reserved(w as usize * h as usize)?;
         while let Some(row) = reader.next_row().map_err(|e| format!("broken PNG ({e})"))? {
             to_px(row.data(), &mut line);
             px.extend_from_slice(&line);
         }
         px.resize(w as usize * h as usize, 0);
         let opaque = px.iter().all(|p| p >> 24 == 255);
-        return Ok(still(exif::orient(Pixels { w, h, px, opaque }, ex.orientation)));
+        return Ok(still(exif::orient(Pixels { w, h, px, opaque }, ex.orientation)?));
     }
-    let mut shrink = RowShrinker::new(w, h, target.0, target.1);
+    let mut shrink = RowShrinker::new(w, h, target.0, target.1)?;
     while let Some(row) = reader.next_row().map_err(|e| format!("broken PNG ({e})"))? {
         to_px(row.data(), &mut line);
         shrink.push(&line);
     }
-    Ok(still(exif::orient(shrink.finish(), ex.orientation)))
+    Ok(still(exif::orient(shrink.finish(), ex.orientation)?))
 }
 
 fn decode_image_crate(path: &Path, format: Format, info: &mut Info, threads: usize, want: impl FnOnce(&Info) -> Want) -> Result<Decoded, String> {
@@ -317,6 +334,8 @@ fn decode_image_crate(path: &Path, format: Format, info: &mut Info, threads: usi
     let (w, h) = dec.dimensions();
     set_size(info, w, h, o);
     let target = stored_box(want(info), w, h, o);
+    // The image crate decodes the whole picture before anything shrinks it.
+    pixels::check_size(w, h)?;
     let img = image::DynamicImage::from_decoder(dec).map_err(|e| format!("broken {} ({e})", format.name()))?;
     // Straight from the decoder's own layout where it's 8-bit; anything else converts.
     let p = match &img {
@@ -325,9 +344,9 @@ fn decode_image_crate(path: &Path, format: Format, info: &mut Info, threads: usi
         image::DynamicImage::ImageRgb8(b) => pixels::from_bytes(b.as_raw(), w, h, 3, target, threads),
         image::DynamicImage::ImageRgba8(b) => pixels::from_bytes(b.as_raw(), w, h, 4, target, threads),
         other => pixels::from_bytes(other.to_rgba8().as_raw(), w, h, 4, target, threads),
-    };
+    }?;
     drop(img);
-    Ok(still(exif::orient(p, o)))
+    Ok(still(exif::orient(p, o)?))
 }
 
 fn orientation_number(o: image::metadata::Orientation) -> u8 {
@@ -350,6 +369,8 @@ fn decode_jxl(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
     let (w, h) = (image.width(), image.height());
     set_size(info, w, h, 1);
     let target = stored_box(want(info), w, h, 1);
+    // jxl-oxide renders the whole frame before a row of it is read.
+    pixels::check_size(w, h)?;
     let render = image.render_frame(0).map_err(|e| format!("broken JPEG XL ({e})"))?;
     let mut stream = render.stream();
     let channels = stream.channels() as usize;
@@ -357,13 +378,13 @@ fn decode_jxl(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
     // the whole picture is made on top of its own.
     let mut line = vec![0u8; w as usize * channels];
     let mut px = vec![0u32; w as usize];
-    let mut shrink = (target != (w, h)).then(|| RowShrinker::new(w, h, target.0, target.1));
-    let mut full = if shrink.is_none() { Vec::with_capacity(w as usize * h as usize) } else { Vec::new() };
+    let mut shrink = if target != (w, h) { Some(RowShrinker::new(w, h, target.0, target.1)?) } else { None };
+    let mut full = if shrink.is_none() { reserved(w as usize * h as usize)? } else { Vec::new() };
     for _ in 0..h {
         if stream.write_to_buffer(&mut line) < line.len() {
             break;
         }
-        let row = pixels::from_bytes(&line, w, 1, channels, (w, 1), 1);
+        let row = pixels::from_bytes(&line, w, 1, channels, (w, 1), 1)?;
         px.copy_from_slice(&row.px);
         match &mut shrink {
             Some(s) => s.push(&px),
@@ -418,6 +439,7 @@ fn decode_svg(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want) ->
             ((size.width() * s).round().max(1.0) as u32, (size.height() * s).round().max(1.0) as u32)
         }
     };
+    pixels::check_size(tw, th)?;
     let mut pixmap = tiny_skia::Pixmap::new(tw, th).ok_or("SVG too big")?;
     let t = tiny_skia::Transform::from_scale(tw as f32 / size.width(), th as f32 / size.height());
     resvg::render(&tree, t, &mut pixmap.as_mut());
@@ -472,6 +494,38 @@ mod tests {
     fn picture_names_by_extension() {
         assert!(is_picture_name("a.JPG") && is_picture_name("b.heic") && is_picture_name("c.svgz"));
         assert!(!is_picture_name("notes.txt") && !is_picture_name(".jpg") && !is_picture_name("jpg"));
+    }
+
+    /// A JPEG of a few hundred bytes whose frame header says it's `w`x`h`.
+    fn claiming(w: u16, h: u16, grey: bool) -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut e = jpeg_encoder::Encoder::new(&mut data, 90);
+        e.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
+        let (px, ty) = if grey { (vec![90u8; 16 * 16], jpeg_encoder::ColorType::Luma) } else { (vec![90u8; 16 * 16 * 3], jpeg_encoder::ColorType::Rgb) };
+        e.encode(&px, 16, 16, ty).unwrap();
+        let sof = data.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        data[sof + 5..sof + 7].copy_from_slice(&h.to_be_bytes());
+        data[sof + 7..sof + 9].copy_from_slice(&w.to_be_bytes());
+        data
+    }
+
+    #[test]
+    fn a_huge_declared_size_is_an_error_at_full_size_and_fine_on_screen() {
+        let dir = std::env::temp_dir().join(format!("aliasview-huge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for grey in [true, false] {
+            let path = dir.join(if grey { "grey.jpg" } else { "rgb.jpg" });
+            std::fs::write(&path, claiming(65535, 65535, grey)).unwrap();
+            // 17 GB at full size used to be asked for, and the allocation aborted.
+            let err = decode(&path, Want::Full, 4).err().expect("too big at full size");
+            assert!(err.contains("limit"), "{err}");
+            // The screen copy is decoded at 1/8 scale and stays small.
+            let d = decode(&path, Want::Fit(864, 864), 4).unwrap();
+            assert_eq!((d.pixels.w, d.pixels.h, d.info.width), (864, 864, 65535));
+        }
+        std::fs::write(dir.join("ok.jpg"), claiming(4000, 3000, true)).unwrap();
+        assert_eq!(decode(&dir.join("ok.jpg"), Want::Full, 4).unwrap().pixels.w, 4000);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

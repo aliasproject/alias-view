@@ -10,9 +10,47 @@ pub struct Pixels {
     pub opaque: bool,
 }
 
+/// The most pixels any decoded copy, or any decoder's whole-picture buffer, may have:
+/// 2^28, about 268 megapixels, which is 1 GiB as ARGB. The biggest camera sensors make
+/// about 150 MP and WebP can't go past 16384x16384, which is exactly this, so real
+/// photos fit with room to spare. A file claiming more is far likelier broken or
+/// hostile, and a header costs nothing to write: a 240-byte JPEG can say 65535x65535,
+/// which at full size is 17 GB. Past the limit a decode is an error, and at full size
+/// the viewer keeps its screen-sized copy and says why.
+pub const MAX_PIXELS: u64 = 1 << 28;
+/// The same limit in bytes, for buffers that aren't one `u32` per pixel.
+pub const MAX_BYTES: u64 = MAX_PIXELS * 4;
+
+pub const NO_MEMORY: &str = "there isn't enough memory for it";
+
+/// Why a picture of `w`x`h` can't be held, if it can't.
+pub fn check_size(w: u32, h: u32) -> Result<(), String> {
+    if w as u64 * h as u64 > MAX_PIXELS {
+        return Err(too_big(w, h));
+    }
+    Ok(())
+}
+
+pub fn too_big(w: u32, h: u32) -> String {
+    format!("at {w} \u{d7} {h} it's bigger than aliasview's limit of {} megapixels", MAX_PIXELS / 1_000_000)
+}
+
+/// `n` copies of `v`, or an error when the system won't give the memory, where `vec!`
+/// would abort. The probe's allocation goes straight back and `vec!` then takes the same
+/// size again, so a zero fill still gets the kernel's zeroed pages, which cost nothing
+/// until written, rather than writing every byte up front as filling the probe would.
+pub fn try_vec<T: Clone>(v: T, n: usize) -> Result<Vec<T>, String> {
+    let mut probe: Vec<T> = Vec::new();
+    probe.try_reserve_exact(n).map_err(|_| NO_MEMORY.to_string())?;
+    drop(probe);
+    Ok(vec![v; n])
+}
+
 impl Pixels {
-    pub fn new(w: u32, h: u32, opaque: bool) -> Self {
-        Self { w, h, px: vec![0; w as usize * h as usize], opaque }
+    /// A blank picture, or an error past the size limit or when memory runs out.
+    pub fn new(w: u32, h: u32, opaque: bool) -> Result<Self, String> {
+        check_size(w, h)?;
+        Ok(Self { w, h, px: try_vec(0, w as usize * h as usize)?, opaque })
     }
 
     pub fn row(&self, y: u32) -> &[u32] {
@@ -83,10 +121,10 @@ fn spans(from: f64, len: f64, out: u32, src_len: u32) -> Vec<Span> {
 
 /// Shrinks a region of `src` to `dw`x`dh` by area averaging. `region` is in source
 /// pixels and may be fractional. Rows are spread over `threads`.
-pub fn area(src: &Pixels, region: (f64, f64, f64, f64), dw: u32, dh: u32, threads: usize) -> Pixels {
-    let mut out = Pixels::new(dw, dh, src.opaque);
+pub fn area(src: &Pixels, region: (f64, f64, f64, f64), dw: u32, dh: u32, threads: usize) -> Result<Pixels, String> {
+    let mut out = Pixels::new(dw, dh, src.opaque)?;
     area_into(src, region, &mut out.px, dw, dh, threads);
-    out
+    Ok(out)
 }
 
 /// As `area`, into a buffer that's `dw` wide.
@@ -98,7 +136,7 @@ pub fn area_into(src: &Pixels, region: (f64, f64, f64, f64), out: &mut [u32], dw
 /// Makes a picture of `target` size from 8-bit samples, 1 to 4 per pixel (grey, grey
 /// and alpha, RGB, RGBA), converting a row at a time as it shrinks, so the decoder's
 /// buffer is the only full-size copy.
-pub fn from_bytes(buf: &[u8], w: u32, h: u32, channels: usize, target: (u32, u32), threads: usize) -> Pixels {
+pub fn from_bytes(buf: &[u8], w: u32, h: u32, channels: usize, target: (u32, u32), threads: usize) -> Result<Pixels, String> {
     let stride = w as usize * channels;
     let row = |y: u32, out: &mut [u32]| {
         let line = &buf[y as usize * stride..][..stride];
@@ -109,7 +147,7 @@ pub fn from_bytes(buf: &[u8], w: u32, h: u32, channels: usize, target: (u32, u32
             _ => out.iter_mut().zip(line.chunks_exact(channels)).for_each(|(p, c)| *p = from_rgba(c[0], c[1], c[2], c[3])),
         }
     };
-    let mut out = Pixels::new(target.0, target.1, true);
+    let mut out = Pixels::new(target.0, target.1, true)?;
     if target == (w, h) {
         for (y, line) in out.px.chunks_mut(w.max(1) as usize).enumerate() {
             row(y as u32, line);
@@ -118,7 +156,7 @@ pub fn from_bytes(buf: &[u8], w: u32, h: u32, channels: usize, target: (u32, u32
         area_from(&row, w, h, (0.0, 0.0, w as f64, h as f64), &mut out.px, target.0, target.1, threads);
     }
     out.opaque = channels % 2 == 1 || out.px.iter().all(|p| p >> 24 == 255);
-    out
+    Ok(out)
 }
 
 /// Area averaging from a picture that's made a row at a time by `row(y, buf)`, so a
@@ -204,10 +242,11 @@ pub struct RowShrinker {
 }
 
 impl RowShrinker {
-    pub fn new(sw: u32, sh: u32, dw: u32, dh: u32) -> Self {
+    pub fn new(sw: u32, sh: u32, dw: u32, dh: u32) -> Result<Self, String> {
+        let out = Pixels::new(dw, dh, true)?;
         let xs = spans(0.0, sw as f64, dw, sw);
         let ys = spans(0.0, sh as f64, dh, sh);
-        Self { sw, xs, ys, out: Pixels::new(dw, dh, true), open: Default::default(), spare: Vec::new(), hrow: vec![0.0; dw as usize * 4], dy: 0, sy: 0 }
+        Ok(Self { sw, xs, ys, out, open: Default::default(), spare: Vec::new(), hrow: vec![0.0; dw as usize * 4], dy: 0, sy: 0 })
     }
 
     /// Takes the next source row. Rows must come in order.
@@ -275,7 +314,7 @@ mod tests {
     #[test]
     fn area_keeps_a_flat_colour_flat() {
         let src = solid(97, 61, argb(255, 10, 200, 30));
-        let out = area(&src, (0.0, 0.0, 97.0, 61.0), 13, 7, 4);
+        let out = area(&src, (0.0, 0.0, 97.0, 61.0), 13, 7, 4).unwrap();
         assert!(out.px.iter().all(|&p| p == argb(255, 10, 200, 30)));
     }
 
@@ -287,7 +326,7 @@ mod tests {
                 src.px[y * 64 + x] = if (x + y) % 2 == 0 { argb(255, 255, 255, 255) } else { argb(255, 0, 0, 0) };
             }
         }
-        let out = area(&src, (0.0, 0.0, 64.0, 64.0), 8, 8, 2);
+        let out = area(&src, (0.0, 0.0, 64.0, 64.0), 8, 8, 2).unwrap();
         for p in out.px {
             let g = (p >> 8) & 255;
             assert!((127..=128).contains(&g), "{g}");
@@ -300,8 +339,8 @@ mod tests {
         for (i, p) in src.px.iter_mut().enumerate() {
             *p = argb(255, (i * 7 % 256) as u32, (i * 13 % 256) as u32, (i % 256) as u32);
         }
-        let whole = area(&src, (0.0, 0.0, 50.0, 37.0), 17, 11, 1);
-        let mut rows = RowShrinker::new(50, 37, 17, 11);
+        let whole = area(&src, (0.0, 0.0, 50.0, 37.0), 17, 11, 1).unwrap();
+        let mut rows = RowShrinker::new(50, 37, 17, 11).unwrap();
         for y in 0..37 {
             rows.push(src.row(y));
         }
@@ -312,6 +351,17 @@ mod tests {
                 assert!(x.abs_diff(y) <= 1, "{a:08x} vs {b:08x}");
             }
         }
+    }
+
+    #[test]
+    fn pictures_past_the_limit_are_an_error_not_an_abort() {
+        // 65535x65535 is 17 GB as ARGB: refused before anything is allocated.
+        assert!(Pixels::new(65535, 65535, true).unwrap_err().contains("limit"));
+        assert!(RowShrinker::new(70000, 70000, 65535, 65535).is_err());
+        assert!(check_size(16384, 16384).is_ok() && check_size(16385, 16384).is_err());
+        // More than any address space can hold: the allocation fails, and says so.
+        assert_eq!(try_vec(0u32, usize::MAX / 4).unwrap_err(), NO_MEMORY);
+        assert_eq!(try_vec(7u8, 3).unwrap(), [7, 7, 7]);
     }
 
     #[test]

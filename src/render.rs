@@ -171,7 +171,7 @@ mod tests {
     use super::*;
 
     fn level(w: u32, h: u32, f: impl Fn(u32, u32) -> u32) -> Pixels {
-        let mut p = Pixels::new(w, h, true);
+        let mut p = Pixels::new(w, h, true).unwrap();
         for y in 0..h {
             for x in 0..w {
                 p.px[(y * w + x) as usize] = f(x, y);

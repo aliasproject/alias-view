@@ -116,7 +116,7 @@ impl Gif {
                         p.opaque = p.px.iter().all(|v| v >> 24 == 255);
                         p
                     } else {
-                        let mut p = pixels::area(&self.canvas, (0.0, 0.0, cw as f64, ch as f64), self.target.0, self.target.1, self.threads);
+                        let mut p = pixels::area(&self.canvas, (0.0, 0.0, cw as f64, ch as f64), self.target.0, self.target.1, self.threads).ok()?;
                         p.opaque = p.px.iter().all(|v| v >> 24 == 255);
                         p
                     };
@@ -145,11 +145,13 @@ pub fn decode_gif(path: &Path, info: &mut Info, threads: usize, want: impl FnOnc
     let (w, h) = (dec.width() as u32, dec.height() as u32);
     set_size(info, w, h, 1);
     let target = stored_box(want(info), w, h, 1);
+    // Frames are composed on a canvas the GIF's full size.
+    let canvas = Pixels::new(w, h, false)?;
     let loops_left = match dec.repeat() {
         gif::Repeat::Infinite => None,
         gif::Repeat::Finite(n) => Some(n),
     };
-    let mut g = Gif { path: path.to_path_buf(), dec, canvas: Pixels::new(w, h, false), saved: None, last: None, target, loops_left, threads };
+    let mut g = Gif { path: path.to_path_buf(), dec, canvas, saved: None, last: None, target, loops_left, threads };
     let first = g.step(false).ok_or("broken GIF (no frames)")?;
     // A second frame means it moves; it waits in the channel for its turn.
     let second = g.step(false);
@@ -183,11 +185,11 @@ impl Webp {
                 self.dec.read_frame(&mut self.buf).ok()?
             }
         };
-        Some(Frame { pixels: self.pixels(1), delay: delay_of(ms) })
+        Some(Frame { pixels: self.pixels(1).ok()?, delay: delay_of(ms) })
     }
 
-    fn pixels(&self, threads: usize) -> Pixels {
-        let p = pixels::from_bytes(&self.buf, self.w, self.h, if self.alpha { 4 } else { 3 }, self.target, threads);
+    fn pixels(&self, threads: usize) -> Result<Pixels, String> {
+        let p = pixels::from_bytes(&self.buf, self.w, self.h, if self.alpha { 4 } else { 3 }, self.target, threads)?;
         exif::orient(p, self.o)
     }
 }
@@ -203,12 +205,14 @@ pub fn decode_webp(path: &Path, info: &mut Info, threads: usize, want: impl FnOn
     set_size(info, w, h, o);
     let target = stored_box(want(info), w, h, o);
     let alpha = dec.has_alpha();
+    // The decoder writes the whole picture into one buffer.
+    pixels::check_size(w, h)?;
     let size = dec.output_buffer_size().ok_or("WebP too big")?;
     let animated = dec.is_animated() && dec.num_frames() > 1;
-    let mut wp = Webp { dec, buf: vec![0; size], w, h, target, o, alpha };
+    let mut wp = Webp { dec, buf: pixels::try_vec(0, size)?, w, h, target, o, alpha };
     if !animated {
         wp.dec.read_image(&mut wp.buf).map_err(|e| format!("broken WebP ({e})"))?;
-        let p = wp.pixels(threads);
+        let p = wp.pixels(threads)?;
         drop(wp);
         return Ok(Decoded { info: Info::default(), pixels: p, anim: None });
     }

@@ -332,10 +332,17 @@ impl App {
                         }
                     }
                     Err(msg) => {
-                        e.asked = false;
-                        e.zoom_asked = false;
                         if job.kind == Kind::Screen {
+                            e.asked = false;
+                            e.zoom_asked = false;
                             e.error = Some(msg);
+                        } else if e.zoom_asked {
+                            // The screen copy stays, enlarged, and the full-size one isn't
+                            // asked for again until the next zoom in from fitting.
+                            if is_current {
+                                self.toast(format!("Showing the screen-sized copy: {msg}"));
+                            }
+                            return;
                         }
                         if is_current {
                             self.all();
@@ -775,15 +782,26 @@ impl App {
         let threads = self.threads;
         let p2 = path.clone();
         let make_png: Producer = Arc::new(move || png.get_or_init(|| crate::clip::png_of(&p2, threads).map(Arc::new)).clone());
-        let mut mimes: Vec<(String, Producer)> = vec![("image/png".into(), make_png)];
+        // Past the size limit there's no full-size copy to make a PNG of: only the file goes.
+        let whole = self.img().map_or(Ok(()), |(w, h)| crate::pixels::check_size(w, h));
+        let mut mimes: Vec<(String, Producer)> = Vec::new();
+        if whole.is_ok() {
+            mimes.push(("image/png".into(), make_png));
+        }
         // The file as it is, too, when it's a type other programs commonly take.
         let format = self.current().and_then(|p| p.info.as_ref()).and_then(|i| i.format);
-        if let Some(mime) = format.and_then(crate::clip::mime_of).filter(|m| *m != "image/png") {
+        if let Some(mime) = format.and_then(crate::clip::mime_of).filter(|m| *m != "image/png" || whole.is_err()) {
             let p3 = path.clone();
             mimes.push((mime.to_string(), Arc::new(move || std::fs::read(&p3).ok().map(Arc::new))));
         }
-        if wl.set_clipboard(Offer { mimes }) {
-            self.toast(format!("Copied {}", Self::name_of(&path)));
+        let name = Self::name_of(&path);
+        if let (true, Err(why)) = (mimes.is_empty(), &whole) {
+            self.toast(format!("Can't copy {name}: {why}"));
+        } else if wl.set_clipboard(Offer { mimes }) {
+            self.toast(match whole {
+                Ok(()) => format!("Copied {name}"),
+                Err(why) => format!("Copied {name} as the file only: {why}"),
+            });
         } else {
             self.toast("This desktop has no clipboard for aliasview to use");
         }
@@ -1066,6 +1084,32 @@ pub fn group_digits(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn app(files: &[&str]) -> App {
+        let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+        let mut a = App::new(files, 0, crate::theme::builtin(true), Loader::new(1), 1);
+        a.resize(400, 300, 1.0);
+        a
+    }
+
+    #[test]
+    fn a_full_size_copy_too_big_keeps_the_screen_copy_and_says_why() {
+        let mut a = app(&["/nowhere/huge.jpg"]);
+        let path = PathBuf::from("/nowhere/huge.jpg");
+        let e = a.pictures.entry(path.clone()).or_default();
+        e.info = Some(Info { width: 65535, height: 65535, ..Default::default() });
+        e.screen = Some(Pixels::new(300, 300, true).unwrap());
+        e.zoom_asked = true;
+        a.view.set_zoom(1.0, (65535, 65535), a.win);
+        let msg = "at 65535 \u{d7} 65535 it's bigger than aliasview's limit of 268 megapixels".to_string();
+        a.done(Done { job: Job { path: path.clone(), kind: Kind::Zoom, want: Want::Full }, result: Err(msg) });
+        let e = &a.pictures[&path];
+        assert!(e.screen.is_some() && e.error.is_none(), "the screen copy stays");
+        assert!(a.toast.as_ref().is_some_and(|(t, _)| t.contains("limit")), "{:?}", a.toast);
+        // Still zoomed in, so it isn't asked for again over and over.
+        a.ask_current();
+        assert!(a.pictures[&path].zoom_asked && a.pictures[&path].zoom.is_none());
+    }
 
     #[test]
     fn sizes_read_like_a_file_manager() {

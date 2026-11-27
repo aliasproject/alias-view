@@ -65,7 +65,7 @@ pub fn decode(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
             ["pixels", w, h, opaque, peak] => {
                 HELPER_PEAK_KB.fetch_max(peak.parse().unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
                 let (w, h): (u32, u32) = (w.parse().unwrap_or(0), h.parse().unwrap_or(0));
-                let mut p = Pixels::new(w, h, *opaque == "1");
+                let mut p = Pixels::new(w, h, *opaque == "1")?;
                 from.read_exact(bytemuck::cast_slice_mut(&mut p.px)).map_err(|_| format!("the {name} decoder stopped"))?;
                 Ok(Decoded { info: Info::default(), pixels: p, anim: None })
             }
@@ -140,6 +140,8 @@ fn decode_here(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want, t
     let (w, h) = (handle.width(), handle.height());
     set_size(info, w, h, 1);
     let target = stored_box(want(info), w, h, 1);
+    // libheif decodes the whole picture before a row of it is read.
+    pixels::check_size(w, h)?;
     let threads = threads.get().max(1);
     let (matrix, full_range) = match handle.color_profile_nclx() {
         Some(p) => (p.matrix_coefficients(), p.full_range_flag() != 0),
@@ -154,7 +156,7 @@ fn decode_here(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want, t
     let planes = img.planes();
     let (iw, ih) = (img.width(), img.height());
     let alpha = planes.a.as_ref().map(|a| (a.data, a.stride));
-    let mut out = Pixels::new(target.0, target.1, alpha.is_none());
+    let mut out = Pixels::new(target.0, target.1, alpha.is_none())?;
     type Row<'a> = Box<dyn Fn(u32, &mut [u32]) + Sync + 'a>;
     let row: Row = if let (Some(y), Some(cb), Some(cr)) = (&planes.y, &planes.cb, &planes.cr) {
         let m = Matrix::new(matrix, full_range);
