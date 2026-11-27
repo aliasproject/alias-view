@@ -6,14 +6,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 W=.bench/startup
 [ -f .bench/24mp/photo.jpg ] && [ -f .bench/24mp/photo.heic ] || { echo "run make benchmark first, to make the pictures"; exit 1; }
-mkdir -p $W/jpeg $W/heic
+mkdir -p $W/jpeg $W/heic $W/folder
 cp target/release/aliasview bench/startup.py bench/idle.py $W/
+mkdir -p $W/folder-run
 cp .bench/24mp/photo.jpg $W/jpeg/
 cp .bench/24mp/photo.heic $W/heic/
+# The same photo three times, so the one opened has neighbours to preload.
+for n in 1 2 3; do cp .bench/24mp/photo.jpg $W/folder/photo-$n.jpg; done
 cat > $W/run.sh <<'INNER'
 set -e
 [ "${SKIP_STARTUP:-}" ] || python3 /w/startup.py ${RUNS:-3} /w file:jpeg=/w/jpeg/photo.jpg file:heic=/w/heic/photo.heic \
     "aliasview=/w/aliasview {}" "imv=imv {}" "mpv=mpv --no-config --image-display-duration=inf {}"
+# With neighbours: aliasview preloads the pictures either side once the first is shown.
+[ "${SKIP_STARTUP:-}" ] || python3 /w/startup.py ${RUNS:-3} /w/folder-run file:jpeg-3=/w/folder/photo-2.jpg "aliasview=/w/aliasview {}"
 for k in jpeg heic; do
     f=/w/$k/photo.jpg; [ $k = heic ] && f=/w/heic/photo.heic
     /w/aliasview $f 2>/w/aliasview-$k.err & P=$!

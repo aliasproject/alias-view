@@ -73,12 +73,14 @@ def one(cmd, sock):
     p.send_signal(signal.SIGKILL)
     _, _, ru = os.wait4(p.pid, 0)
     err = p.stderr.read().decode(errors="replace")
-    stamp = None
+    stamp = picture = None
     for line in err.splitlines():
         if "first-frame-monotonic-ns=" in line:
-            ns = int(line.split("first-frame-monotonic-ns=")[1].split()[0])
-            stamp = ns / 1e9 - t0
-    return {"shown_ms": None if shown is None else shown * 1000, "rss_kb": rss, "cpu_s": ru.ru_utime + ru.ru_stime, "stamp_ms": None if stamp is None else stamp * 1000, "rect": node and node.get("rect")}
+            stamp = int(line.split("first-frame-monotonic-ns=")[1].split()[0]) / 1e9 - t0
+        if "picture-monotonic-ns=" in line:
+            picture = int(line.split("picture-monotonic-ns=")[1].split()[0]) / 1e9 - t0
+    ms = lambda v: None if v is None else v * 1000
+    return {"shown_ms": ms(shown), "rss_kb": rss, "cpu_s": ru.ru_utime + ru.ru_stime, "first_frame_ms": ms(stamp), "picture_ms": ms(picture), "rect": node and node.get("rect")}
 
 
 def main():
@@ -102,13 +104,14 @@ def main():
                 rows.append(one(template.replace("{}", path).split(), sock))
                 time.sleep(0.3)
             results.append({"viewer": name, "file": fname, "runs": rows})
-    print(f"{'viewer':<10} {'picture':<8} {'window shown (ms)':<26} {'RSS after 1 s (MB)':<22} {'CPU first second (s)':<24}")
+    print(f"{'viewer':<10} {'picture':<8} {'window shown (ms)':<26} {'RSS after 1 s (MB)':<22} {'CPU first second (s)':<24} picture drawn (ms, aliasview's own stamp)")
     for r in results:
         shown = [x["shown_ms"] for x in r["runs"]]
         rss = [x["rss_kb"] / 1024 for x in r["runs"]]
         cpu = [x["cpu_s"] for x in r["runs"]]
         fmt = lambda v, f: " / ".join("-" if x is None else format(x, f) for x in v)
-        print(f"{r['viewer']:<10} {r['file']:<8} {fmt(shown, '.0f'):<26} {fmt(rss, '.1f'):<22} {fmt(cpu, '.3f'):<24}")
+        drawn = [x["picture_ms"] for x in r["runs"]]
+        print(f"{r['viewer']:<10} {r['file']:<8} {fmt(shown, '.0f'):<26} {fmt(rss, '.1f'):<22} {fmt(cpu, '.3f'):<24} {fmt(drawn, '.0f') if any(drawn) else ''}")
     with open(os.path.join(outdir, "startup.json"), "w") as f:
         json.dump(results, f, indent=1)
 

@@ -270,6 +270,14 @@ fn run(o: Opening) -> i32 {
             }
             let damage = app.paint();
             wl.present(&app.frame, damage);
+            if !app.shown && app.current().is_some_and(|p| p.screen.is_some()) {
+                app.shown = true;
+                let _ = wl.conn.flush();
+                if stamp {
+                    eprintln!("aliasview: picture-monotonic-ns={}", monotonic_ns());
+                }
+                app.ask_neighbours();
+            }
             if first_frame {
                 first_frame = false;
                 let _ = wl.conn.flush();

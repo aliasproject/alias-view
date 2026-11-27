@@ -76,6 +76,8 @@ pub struct App {
     pub loader: Loader,
     pub threads: usize,
     pub a11y_dirty: bool,
+    /// The first picture has reached the screen, so neighbours may start loading.
+    pub shown: bool,
     /// Placement of the picture in the frame now, for panning by moving pixels.
     drawn: Option<(view::Placement, usize)>,
     overlay_rects: Vec<Rect>,
@@ -116,6 +118,7 @@ impl App {
             loader,
             threads,
             a11y_dirty: true,
+            shown: false,
             drawn: None,
             overlay_rects: Vec::new(),
             title: String::new(),
@@ -215,7 +218,10 @@ impl App {
     }
 
     /// The pictures either side, at screen size, once the current one is showing.
-    fn ask_neighbours(&mut self) {
+    pub fn ask_neighbours(&mut self) {
+        if !self.shown {
+            return;
+        }
         let bx = self.win;
         for i in [self.cur + 1, self.cur.wrapping_sub(1)] {
             let Some(path) = self.files.get(i).cloned() else { continue };
@@ -834,7 +840,7 @@ impl App {
         if damage.is_empty() || self.frame.len() < (w * h) as usize {
             return Rect::default();
         }
-        let wants_text = self.show_info || self.show_help || self.toast.is_some() || self.grid.is_some() || self.current().is_some_and(|p| p.screen.is_none()) || self.files.is_empty();
+        let wants_text = self.show_info || self.show_help || self.toast.is_some() || self.grid.is_some() || self.current().is_some_and(|p| p.error.is_some()) || self.files.is_empty();
         if wants_text {
             self.ensure_text();
         }
@@ -853,7 +859,9 @@ impl App {
         let (w, h) = (self.win.0 as i32, self.win.1 as i32);
         let bg = self.colors.base;
         let threads = self.threads;
-        let Some(img) = self.img() else {
+        // A picture that failed shows why, even when its size was read before it failed.
+        let failed = self.current().is_some_and(|p| p.error.is_some() && p.screen.is_none());
+        let Some(img) = self.img().filter(|_| !failed) else {
             let mut c = Canvas::new(&mut self.frame, w, h);
             c.set_clip(damage);
             c.fill(damage, bg);
