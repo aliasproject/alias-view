@@ -117,7 +117,8 @@ pub fn absolute(cwd: &Path, p: &Path) -> PathBuf {
 }
 
 /// The pictures in a folder, in Gannet's natural order. Hidden files stay hidden, as in
-/// Gannet, unless `include` is one of them: it's what was asked for.
+/// Gannet, and only picture extensions count, except `include`: it's what was asked for,
+/// and opened by its bytes, so it stays in the list whatever its name.
 pub fn list_folder(dir: &Path, include: Option<&Path>) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(dir) else { return include.map(|p| vec![p.to_path_buf()]).unwrap_or_default() };
     let mut names: Vec<OsString> = rd
@@ -126,7 +127,7 @@ pub fn list_folder(dir: &Path, include: Option<&Path>) -> Vec<PathBuf> {
             let name = e.file_name();
             let s = name.to_string_lossy();
             let wanted = include.is_some_and(|p| p.file_name() == Some(name.as_os_str()));
-            (wanted || !s.starts_with('.')) && is_picture_name(&s) && e.path().is_file()
+            wanted || (!s.starts_with('.') && is_picture_name(&s) && e.path().is_file())
         })
         .map(|e| e.file_name())
         .collect();
@@ -181,6 +182,17 @@ mod tests {
         }
         let list = list_folder(&d, Some(&d.join(".secret.png")));
         assert_eq!(list, [d.join(".secret.png"), d.join("a.png")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_asked_for_stays_listed_whatever_its_name() {
+        let d = scratch("noext");
+        for n in ["b.jpg", "photo", "a.jpg", "notes"] {
+            std::fs::write(d.join(n), b"x").unwrap();
+        }
+        // Without this the folder's list arrives without it and the viewer jumps to "a.jpg".
+        assert_eq!(list_folder(&d, Some(&d.join("photo"))), [d.join("a.jpg"), d.join("b.jpg"), d.join("photo")]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
