@@ -65,12 +65,25 @@ pub fn trash(root: &Path, path: &Path) -> Result<Trashed, String> {
     Err("the Trash has too many files with that name".into())
 }
 
-/// Puts a trashed file back where it was, unless something has taken its place.
+/// Puts a trashed file back where it was, unless something has taken its place. The
+/// kernel checks that as it renames (`RENAME_NOREPLACE`), so a file made there a moment
+/// before can't be overwritten.
 pub fn restore(t: &Trashed) -> Result<(), String> {
-    if t.original.symlink_metadata().is_ok() {
-        return Err(format!("{} is back already", t.original.display()));
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use rustix::io::Errno;
+    let taken = || format!("{} is back already", t.original.display());
+    match renameat_with(CWD, &t.file, CWD, &t.original, RenameFlags::NOREPLACE) {
+        Ok(()) => {}
+        Err(Errno::EXIST) => return Err(taken()),
+        // A file system that can't refuse to replace: look first, the best there is.
+        Err(Errno::INVAL) => {
+            if t.original.symlink_metadata().is_ok() {
+                return Err(taken());
+            }
+            fs::rename(&t.file, &t.original).map_err(|e| format!("can't restore it: {e}"))?;
+        }
+        Err(e) => return Err(format!("can't restore it: {}", std::io::Error::from(e))),
     }
-    fs::rename(&t.file, &t.original).map_err(|e| format!("can't restore it: {e}"))?;
     let _ = fs::remove_file(&t.info);
     Ok(())
 }
@@ -209,8 +222,9 @@ mod tests {
         assert!(got[1].info.ends_with("info/a.2.png.trashinfo"));
         // Restoring refuses to overwrite a file that has come back meanwhile.
         fs::write(d.join("a.png"), b"new").unwrap();
-        assert!(restore(&got[2]).is_err());
+        assert_eq!(restore(&got[2]), Err(format!("{} is back already", d.join("a.png").display())));
         assert_eq!(fs::read(d.join("a.png")).unwrap(), b"new");
+        assert!(got[2].file.exists() && got[2].info.exists(), "the trashed one stays in the Trash");
         let _ = fs::remove_dir_all(&d);
     }
 
