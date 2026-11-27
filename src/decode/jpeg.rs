@@ -60,6 +60,11 @@ impl Huff {
         for len in 1..=16usize {
             let n = counts[len - 1] as usize;
             h.valoff[len] = k as i32 - code;
+            // More codes of this length than there's room for: the table is
+            // over-subscribed, and its codes would run past the lookup table.
+            if code + n as i32 > (1 << len) {
+                return Err(Error::Invalid("bad Huffman table"));
+            }
             for _ in 0..n {
                 if len as u32 <= LUT_BITS {
                     let shift = LUT_BITS - len as u32;
@@ -73,9 +78,6 @@ impl Huff {
             }
             if n > 0 {
                 h.maxcode[len] = code - 1;
-            }
-            if code > (1 << len) {
-                return Err(Error::Invalid("bad Huffman table"));
             }
             code <<= 1;
         }
@@ -235,6 +237,10 @@ impl Jpeg {
         }
         if j.comps.len() == 4 {
             return Err(Error::Unsupported("CMYK"));
+        }
+        // Colour conversion here knows grey and three components; two is valid but rare.
+        if j.comps.len() == 2 {
+            return Err(Error::Unsupported("two components"));
         }
         if j.scan.len() != j.comps.len() {
             return Err(Error::Unsupported("several scans"));
@@ -1327,6 +1333,55 @@ mod tests {
             let _ = j.decode(&flipped, 8, (200, 150), 4);
         }
         assert!(Jpeg::parse(b"not a jpeg").is_err());
+    }
+
+    /// Where the first segment with `marker` starts: its 0xFF.
+    fn find_marker(data: &[u8], marker: u8) -> usize {
+        data.windows(2).position(|w| w == [0xFF, marker]).expect("marker")
+    }
+
+    #[test]
+    fn an_over_subscribed_huffman_table_is_an_error() {
+        // Three one-bit codes can't exist; the total stays the same so only the shape is
+        // wrong. Filling the lookup table for them used to run off its end.
+        let mut data = encode(64, 48, SamplingFactor::R_4_2_0, None, false);
+        let counts = find_marker(&data, 0xC4) + 5;
+        let from = (1..16).find(|&i| data[counts + i] >= 3).expect("a length with three codes");
+        data[counts + from] -= 3;
+        data[counts] += 3;
+        assert_eq!(Jpeg::parse(&data).err(), Some(Error::Invalid("bad Huffman table")));
+        assert!(Jpeg::header_only(&data).is_err());
+    }
+
+    #[test]
+    fn two_components_go_to_the_general_decoder() {
+        // A grey JPEG given a second component in its frame and scan headers.
+        let grey = encode(64, 48, SamplingFactor::R_4_4_4, None, true);
+        let (sof, sos) = (find_marker(&grey, 0xC0), find_marker(&grey, 0xDA));
+        let mut two = grey[..sof].to_vec();
+        let sof_len = u16::from_be_bytes([grey[sof + 2], grey[sof + 3]]) as usize;
+        let mut seg = grey[sof + 4..sof + 2 + sof_len].to_vec();
+        seg[5] = 2;
+        seg.extend_from_slice(&[9, 0x11, 0]);
+        two.extend_from_slice(&[0xFF, 0xC0]);
+        two.extend_from_slice(&((seg.len() + 2) as u16).to_be_bytes());
+        two.extend_from_slice(&seg);
+        two.extend_from_slice(&grey[sof + 2 + sof_len..sos]);
+        let sos_len = u16::from_be_bytes([grey[sos + 2], grey[sos + 3]]) as usize;
+        let old = &grey[sos + 4..sos + 2 + sos_len];
+        let mut seg = vec![2, old[1], old[2], 9, 0x00];
+        seg.extend_from_slice(&old[3..]);
+        two.extend_from_slice(&[0xFF, 0xDA]);
+        two.extend_from_slice(&((seg.len() + 2) as u16).to_be_bytes());
+        two.extend_from_slice(&seg);
+        two.extend_from_slice(&grey[sos + 2 + sos_len..]);
+        match Jpeg::parse(&two) {
+            Ok(j) => {
+                let _ = j.decode(&two, 8, (64, 48), 2);
+                panic!("two components should be left to jpeg-decoder");
+            }
+            Err(e) => assert_eq!(e, Error::Unsupported("two components")),
+        }
     }
 
     #[test]
