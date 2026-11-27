@@ -683,7 +683,7 @@ impl App {
             k::KEY_Right => g.focus = (g.focus + 1).min(n.saturating_sub(1)),
             k::KEY_Left => g.focus = g.focus.saturating_sub(1),
             k::KEY_Down => g.focus = if g.focus + cols < n { g.focus + cols } else { g.focus },
-            k::KEY_Up => g.focus = g.focus.saturating_sub(cols).min(if g.focus >= cols { g.focus - cols } else { g.focus }),
+            k::KEY_Up => g.focus = if g.focus >= cols { g.focus - cols } else { g.focus },
             k::KEY_Page_Down => g.focus = (g.focus + page).min(n.saturating_sub(1)),
             k::KEY_Page_Up => g.focus = g.focus.saturating_sub(page),
             k::KEY_Home => g.focus = 0,

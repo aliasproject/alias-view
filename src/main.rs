@@ -46,7 +46,28 @@ const SCREEN_SHARE: f64 = 0.8;
 /// How long the first frame waits for the picture before showing just the background.
 const FIRST_FRAME_WAIT: Duration = Duration::from_millis(60);
 
+/// glibc raises its mmap threshold each time a big buffer is freed, so the next decode's
+/// big buffers come from the heap and stay resident after they're freed: with two
+/// neighbours preloaded that's 30 MB held for nothing. A fixed threshold keeps every big
+/// buffer an mmap that goes back to the system when freed. Setting it from inside means
+/// mallopt, an unsafe call into the C library; glibc also reads it from GLIBC_TUNABLES at
+/// startup, so the first run sets that and starts again, which costs about a millisecond.
+const TUNABLE: &str = "glibc.malloc.mmap_threshold=131072";
+
+fn restart_with_fixed_mmap_threshold() {
+    use std::os::unix::process::CommandExt;
+    let current = std::env::var("GLIBC_TUNABLES").unwrap_or_default();
+    if current.contains("mmap_threshold") {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let value = if current.is_empty() { TUNABLE.to_string() } else { format!("{current}:{TUNABLE}") };
+    // Only returns if the exec failed, and then this run carries on as it is.
+    let _ = std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("GLIBC_TUNABLES", value).exec();
+}
+
 fn main() {
+    restart_with_fixed_mmap_threshold();
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
     if argv.len() == 2 && argv[0] == decode::heif::HELPER_ARG {
         std::process::exit(decode::heif::helper_main(std::path::Path::new(&argv[1])));

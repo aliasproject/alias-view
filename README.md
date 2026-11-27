@@ -41,14 +41,18 @@ Measured with `make startup` in a headless sway (1920x1080, pixman), three runs 
 the brief's 24 MP plasma JPEG and its HEIC conversion. "Window shown" is spawn to sway
 listing the window, which it does on the first committed buffer.
 
-| Case | imv | mpv | aliasview | Target |
+| Case | imv 5.0.1 | mpv 0.42 | aliasview | Target |
 | --- | --- | --- | --- | --- |
-| JPEG: window shown, picture drawn | 43-78 ms | 248-257 ms | 19-22 ms | <= 50 ms |
-| JPEG: RSS after 1 s | 371-377 MB | 280-292 MB | 22 MB | <= 60 MB |
-| JPEG: CPU in the first second | 0.51-0.60 s | 0.85-0.87 s | 0.11-0.12 s | <= 0.15 s |
-| HEIC: window shown | 635-642 ms | 442-444 ms | 73-85 ms | <= 400 ms |
-| HEIC: RSS after 1 s | 468-476 MB | 287-295 MB | 20 MB | <= 80 MB |
-| Idle | | | 0 wakeups, 0 CPU in 5 s | 0 CPU, no timers |
+| JPEG: window shown, picture drawn | 43-87 ms | 242-253 ms | 21-24 ms | <= 50 ms |
+| JPEG: RSS after 1 s | 369-377 MB | 284-295 MB | 21.4-21.8 MB | <= 60 MB |
+| JPEG: CPU in the first second | 0.51-0.62 s | 0.82-0.84 s | 0.115-0.120 s | <= 0.15 s |
+| HEIC: window shown | 631-636 ms | 436-444 ms | 76-79 ms (picture at 97-104 ms) | <= 400 ms |
+| HEIC: RSS after 1 s | 467 MB | 290-301 MB | 19.0-19.2 MB | <= 80 MB |
+| Idle, picture shown | | | 0 wakeups, 0 CPU over 5 s, with or without a session bus | 0 CPU, no timers |
+
+With neighbours in the folder, the two either side are preloaded once the first is on
+screen: the same JPEG opened among three copies of itself shows in 21-23 ms with 30-31 MB
+after 1 s, and 0.33 s of CPU, most of it decoding the two neighbours.
 
 - **A JPEG decoder that uses every core.** Every other decoder reads a JPEG's compressed
   stream on one thread, and on a 24 MP photo that alone takes about 55 ms here, even in
@@ -74,11 +78,22 @@ listing the window, which it does on the first committed buffer.
   libheif leaves tens of megabytes in the C allocator after a big picture; the helper
   gives it all back when it exits, and a crash in a C codec can't take the window down.
 
-`make benchmark` (decode alone, 24 MP, median of three; peak includes the helper):
+`make benchmark` (decode alone, 24 MP, median of three runs, in milliseconds and MB;
+RSS is after the decode with the result held, peak includes the HEIC/AVIF helper):
 
-| Format | 1920x1080 screen | full size | 256 px thumbnail |
-| --- | --- | --- | --- |
-| see `target/benchmark.json` after a run | | | |
+| Format | File | 1920x1080 screen: ms, RSS, peak | Full size: ms, RSS, peak | 256 px thumbnail: ms, RSS, peak |
+| --- | --- | --- | --- | --- |
+| JPEG | 7.8 MB | 12.7, 16, 39 | 70.9, 103, 178 | 11.1, 14, 29 |
+| PNG | 34.1 MB | 145.8, 14, 14 | 124.1, 101, 101 | 130.0, 9, 9 |
+| WebP | 4.0 MB | 395.8, 16, 117 | 405.8, 106, 174 | 402.0, 15, 117 |
+| GIF | 11.3 MB | 143.8, 15, 219 | 158.6, 100, 306 | 142.2, 10, 215 |
+| BMP | 72.0 MB | 80.4, 15, 82 | 86.1, 100, 169 | 78.7, 10, 78 |
+| TIFF | 72.0 MB | 20.9, 15, 146 | 29.5, 101, 169 | 18.6, 10, 146 |
+| AVIF | 4.3 MB | 116.1, 13, 232 | 155.9, 100, 231 | 119.0, 9, 234 |
+| HEIC | 3.1 MB | 97.8, 13, 109 | 136.0, 100, 169 | 98.4, 9, 110 |
+| JPEG XL | 4.1 MB | 419.6, 28, 577 | 391.4, 115, 663 | 393.4, 23, 577 |
+| ICO (256x256, its limit) | 0.2 MB | 0.5, 9, 9 | 0.8, 9, 9 | 0.7, 9, 9 |
+| SVG | 0.03 MB | 13.6, 15, 19 | 169.4, 102, 193 | 3.6, 11, 11 |
 
 ## Building
 
