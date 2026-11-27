@@ -1,0 +1,1063 @@
+//! The viewer's state and what each key, click and finished decode does to it, and the
+//! frame drawn from it. Drawing happens only when something changed, into a frame the
+//! size of the window, and only the changed part is sent to the compositor.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use xkbcommon::xkb::keysyms as k;
+
+use crate::a11y::{self, Snapshot};
+use crate::canvas::{Canvas, Rect};
+use crate::decode::anim::Player;
+use crate::decode::{Info, Want};
+use crate::loader::{Done, Job, Kind, Loader};
+use crate::pixels::Pixels;
+use crate::render::{self, Level};
+use crate::text::{self, Text};
+use crate::theme::Colors;
+use crate::trash::{self, Trashed};
+use crate::ui::{self, Anchor, GridLayout};
+use crate::view::{self, View};
+use crate::wl::{Cursor, Input, Mods, Offer, Producer, Wl};
+
+const BTN_LEFT: u32 = 0x110;
+const TOAST_FOR: Duration = Duration::from_secs(4);
+
+/// What's known about one picture in the list. Only the current one and its
+/// neighbours are kept.
+#[derive(Default)]
+pub struct Picture {
+    pub info: Option<Info>,
+    /// Fitted to `screen_box`.
+    pub screen: Option<Pixels>,
+    pub screen_box: (u32, u32),
+    /// A full-size copy, only while zoomed past the screen copy.
+    pub zoom: Option<Pixels>,
+    pub anim: Option<Player>,
+    pub error: Option<String>,
+    pub asked: bool,
+    pub zoom_asked: bool,
+}
+
+pub struct Grid {
+    pub focus: usize,
+    pub scroll: i32,
+}
+
+pub struct App {
+    pub files: Vec<PathBuf>,
+    pub cur: usize,
+    pub pictures: HashMap<PathBuf, Picture>,
+    pub colors: Colors,
+    pub view: View,
+    /// Physical window size.
+    pub win: (u32, u32),
+    pub scale: f64,
+    pub frame: Vec<u32>,
+    pub damage: Rect,
+    pub show_info: bool,
+    pub show_help: bool,
+    pub grid: Option<Grid>,
+    pub thumbs: HashMap<PathBuf, (Pixels, u64)>,
+    thumbs_asked: std::collections::HashSet<PathBuf>,
+    tick: u64,
+    pub toast: Option<(String, Instant)>,
+    text: Option<Text>,
+    font_tried: bool,
+    pointer: (f64, f64),
+    drag: Option<(f64, f64)>,
+    pub playing: bool,
+    pub anim_due: Option<Instant>,
+    trashed: Vec<(Trashed, usize)>,
+    pub quit: bool,
+    pub loader: Loader,
+    pub threads: usize,
+    pub a11y_dirty: bool,
+    /// Placement of the picture in the frame now, for panning by moving pixels.
+    drawn: Option<(view::Placement, usize)>,
+    overlay_rects: Vec<Rect>,
+    pub title: String,
+    pub focused: bool,
+    pub cache_home: PathBuf,
+}
+
+impl App {
+    pub fn new(files: Vec<PathBuf>, cur: usize, colors: Colors, loader: Loader, threads: usize) -> Self {
+        let cache_home =
+            std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into())).join(".cache"));
+        App {
+            files,
+            cur,
+            pictures: HashMap::new(),
+            colors,
+            view: View::fitted((1, 1), (1, 1)),
+            win: (1, 1),
+            scale: 1.0,
+            frame: Vec::new(),
+            damage: Rect::default(),
+            show_info: false,
+            show_help: false,
+            grid: None,
+            thumbs: HashMap::new(),
+            thumbs_asked: Default::default(),
+            tick: 0,
+            toast: None,
+            text: None,
+            font_tried: false,
+            pointer: (0.0, 0.0),
+            drag: None,
+            playing: true,
+            anim_due: None,
+            trashed: Vec::new(),
+            quit: false,
+            loader,
+            threads,
+            a11y_dirty: true,
+            drawn: None,
+            overlay_rects: Vec::new(),
+            title: String::new(),
+            focused: false,
+            cache_home,
+        }
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.files.get(self.cur).map(|p| p.as_path())
+    }
+
+    pub fn current(&self) -> Option<&Picture> {
+        self.path().and_then(|p| self.pictures.get(p))
+    }
+
+    fn name_of(p: &Path) -> String {
+        p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    pub fn name(&self) -> String {
+        self.path().map(Self::name_of).unwrap_or_default()
+    }
+
+    /// The picture's size, once known.
+    fn img(&self) -> Option<(u32, u32)> {
+        self.current().and_then(|p| p.info.as_ref()).map(|i| (i.width, i.height)).filter(|&(w, h)| w > 0 && h > 0)
+    }
+
+    pub fn window_title(&self) -> String {
+        if self.files.is_empty() {
+            return "aliasview".into();
+        }
+        format!("{} ({} of {})", self.name(), self.cur + 1, self.files.len())
+    }
+
+    fn all(&mut self) {
+        self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
+        self.drawn = None;
+    }
+
+    pub fn resize(&mut self, w: u32, h: u32, scale: f64) {
+        let changed = (w, h) != self.win || (scale - self.scale).abs() > 1e-9;
+        self.win = (w.max(1), h.max(1));
+        self.scale = scale;
+        self.frame.resize(self.win.0 as usize * self.win.1 as usize, 0);
+        if let Some(t) = &mut self.text {
+            t.set_size(text::UI_PX * scale as f32, text::UI_HINTED);
+        }
+        if let Some(img) = self.img() {
+            if self.view.fit {
+                self.view = View::fitted(img, self.win);
+            } else {
+                self.view.clamp(img, self.win);
+            }
+        }
+        if changed {
+            self.all();
+            self.ask_current();
+            self.grid_follow();
+        }
+    }
+
+    /// Asks for whatever the current picture still needs: its screen copy, a bigger one
+    /// for zoom, and then its neighbours.
+    pub fn ask_current(&mut self) {
+        let Some(path) = self.path().map(|p| p.to_path_buf()) else { return };
+        let bx = self.win;
+        let entry = self.pictures.entry(path.clone()).or_default();
+        let stale = entry.screen.as_ref().is_some_and(|s| {
+            // Too small for the window now, and the picture has more to give.
+            let info = entry.info.as_ref();
+            let (iw, ih) = info.map_or((s.w, s.h), |i| (i.width, i.height));
+            let (fw, fh) = view::fit_size(iw, ih, bx.0, bx.1);
+            s.w < fw || s.h < fh
+        });
+        if (entry.screen.is_none() && entry.error.is_none() && !entry.asked) || (stale && entry.screen_box != bx && !entry.asked) {
+            entry.asked = true;
+            self.loader.urgent(Job { path: path.clone(), kind: Kind::Screen, want: Want::Fit(bx.0, bx.1) });
+        }
+        // Zoomed past what the screen copy holds: the full-size copy, and only then.
+        let need_full = match (&entry.screen, &entry.info) {
+            (Some(s), Some(i)) if i.width > 0 => self.view.zoom > s.w as f64 / i.width as f64 + 1e-6,
+            _ => false,
+        };
+        if need_full && entry.zoom.is_none() && !entry.zoom_asked && !entry.info.as_ref().is_some_and(|i| i.animated) {
+            entry.zoom_asked = true;
+            self.loader.urgent(Job { path: path.clone(), kind: Kind::Zoom, want: Want::Full });
+        } else if !need_full && (entry.zoom.is_some() || entry.zoom_asked) {
+            entry.zoom = None;
+            entry.zoom_asked = false;
+            self.loader.forget(|j| !(j.path == path && j.kind == Kind::Zoom));
+        }
+        if entry.screen.is_some() {
+            self.ask_neighbours();
+        }
+    }
+
+    /// The pictures either side, at screen size, once the current one is showing.
+    fn ask_neighbours(&mut self) {
+        let bx = self.win;
+        for i in [self.cur + 1, self.cur.wrapping_sub(1)] {
+            let Some(path) = self.files.get(i).cloned() else { continue };
+            let e = self.pictures.entry(path.clone()).or_default();
+            if e.screen.is_none() && e.error.is_none() && !e.asked {
+                e.asked = true;
+                self.loader.later(Job { path, kind: Kind::Screen, want: Want::Fit(bx.0, bx.1) });
+            }
+        }
+    }
+
+    /// Keeps the current picture and its neighbours, and nothing else.
+    fn evict(&mut self) {
+        let keep: Vec<PathBuf> = [self.cur.wrapping_sub(1), self.cur, self.cur + 1].iter().filter_map(|&i| self.files.get(i).cloned()).collect();
+        self.pictures.retain(|p, _| keep.contains(p));
+        let cur = self.path().map(|p| p.to_path_buf());
+        for (p, e) in self.pictures.iter_mut() {
+            if Some(p) != cur.as_ref() {
+                e.zoom = None;
+                e.zoom_asked = false;
+            }
+        }
+        self.loader.forget(|j| keep.contains(&j.path) && (j.kind != Kind::Zoom || Some(&j.path) == cur.as_ref()));
+    }
+
+    pub fn go(&mut self, i: usize) {
+        if self.files.is_empty() {
+            return;
+        }
+        let i = i.min(self.files.len() - 1);
+        if i == self.cur && self.current().is_some_and(|p| p.screen.is_some()) {
+            return;
+        }
+        self.cur = i;
+        self.evict();
+        self.view = match self.img() {
+            Some(img) => View::fitted(img, self.win),
+            None => View::fitted((1, 1), self.win),
+        };
+        self.start_animation();
+        self.ask_current();
+        self.all();
+        self.a11y_dirty = true;
+    }
+
+    fn start_animation(&mut self) {
+        self.anim_due = self.current().and_then(|p| p.anim.as_ref()).filter(|_| self.playing).map(|a| Instant::now() + a.first_delay);
+    }
+
+    /// The list of the folder arrived: put it in, keeping the current picture current.
+    pub fn set_files(&mut self, files: Vec<PathBuf>) {
+        let Some(cur) = self.path().map(|p| p.to_path_buf()) else { return };
+        if files.is_empty() {
+            return;
+        }
+        self.cur = files.iter().position(|f| *f == cur).unwrap_or(0);
+        self.files = files;
+        self.ask_neighbours();
+        self.a11y_dirty = true;
+        self.redraw_overlays();
+    }
+
+    pub fn done(&mut self, d: Done) {
+        let Done { job, result } = d;
+        match job.kind {
+            Kind::Thumb => {
+                self.thumbs_asked.remove(&job.path);
+                if let Ok(dec) = result {
+                    self.tick += 1;
+                    self.thumbs.insert(job.path.clone(), (dec.pixels, self.tick));
+                    self.trim_thumbs();
+                    if let Some(g) = &self.grid
+                        && let Some(i) = self.files.iter().position(|f| *f == job.path)
+                    {
+                        let layout = self.grid_layout();
+                        self.damage = self.damage.union(layout.tile_rect(i, g.scroll));
+                    }
+                }
+            }
+            Kind::Screen | Kind::Zoom => {
+                let is_current = self.path() == Some(job.path.as_path());
+                let Some(e) = self.pictures.get_mut(&job.path) else { return };
+                match result {
+                    Ok(dec) => {
+                        let first_info = e.info.is_none();
+                        e.info = Some(dec.info);
+                        if job.kind == Kind::Screen {
+                            e.asked = false;
+                            e.screen_box = match job.want {
+                                Want::Fit(w, h) => (w, h),
+                                Want::Full => (u32::MAX, u32::MAX),
+                            };
+                            e.screen = Some(dec.pixels);
+                            e.anim = dec.anim;
+                        } else if e.zoom_asked {
+                            e.zoom = Some(dec.pixels);
+                        }
+                        if is_current {
+                            if first_info && let Some(img) = self.img() {
+                                self.view = View::fitted(img, self.win);
+                            }
+                            if job.kind == Kind::Screen {
+                                self.start_animation();
+                            }
+                            self.all();
+                            self.a11y_dirty = true;
+                            self.ask_current();
+                        }
+                    }
+                    Err(msg) => {
+                        e.asked = false;
+                        e.zoom_asked = false;
+                        if job.kind == Kind::Screen {
+                            e.error = Some(msg);
+                        }
+                        if is_current {
+                            self.all();
+                            self.a11y_dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Plays the next frame if it's time. Called when the deadline passes or a frame
+    /// arrives; returns false if the frame isn't ready yet.
+    pub fn animate(&mut self, now: Instant) {
+        let Some(due) = self.anim_due else { return };
+        if now < due || !self.playing {
+            return;
+        }
+        let Some(path) = self.path().map(|p| p.to_path_buf()) else { return };
+        let Some(e) = self.pictures.get_mut(&path) else { return };
+        let Some(frame) = e.anim.as_ref().and_then(|a| a.next()) else {
+            // Not decoded yet; its arrival wakes the loop and this runs again.
+            return;
+        };
+        e.screen = Some(frame.pixels);
+        self.anim_due = Some(now + frame.delay);
+        self.damage_picture();
+    }
+
+    fn damage_picture(&mut self) {
+        if self.grid.is_some() {
+            return;
+        }
+        self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
+        self.drawn = None;
+    }
+
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now() + TOAST_FOR));
+        self.redraw_overlays();
+        self.a11y_dirty = true;
+    }
+
+    /// Overlays changed: what they covered, and will cover, needs drawing again.
+    fn redraw_overlays(&mut self) {
+        for r in std::mem::take(&mut self.overlay_rects) {
+            self.damage = self.damage.union(r);
+        }
+        // Their new rects are only known once drawn, so the frame is the upper bound.
+        self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
+    }
+
+    pub fn expire(&mut self, now: Instant) {
+        if self.toast.as_ref().is_some_and(|(_, until)| now >= *until) {
+            self.toast = None;
+            self.redraw_overlays();
+            self.a11y_dirty = true;
+        }
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        [self.toast.as_ref().map(|(_, t)| *t), self.anim_due.filter(|_| self.playing)].into_iter().flatten().min()
+    }
+
+    fn ensure_text(&mut self) -> Option<&mut Text> {
+        if self.text.is_none() && !self.font_tried {
+            self.font_tried = true;
+            let mut t = Text::new(text::UI_PX * self.scale as f32, text::UI_HINTED);
+            t.set_contrast(self.colors.dark);
+            if let Some((path, index)) = text::primary_font(&self.cache_home) {
+                t.add_font(&path, index);
+            }
+            self.text = Some(t);
+        }
+        self.text.as_mut()
+    }
+
+    /// Characters the font lacked, found through fontconfig and added. Synchronous, but
+    /// only overlays have text and this runs once per character.
+    fn find_fallbacks(&mut self) {
+        let Some(t) = &mut self.text else { return };
+        let missing = t.take_missing();
+        if missing.is_empty() {
+            return;
+        }
+        for ch in missing {
+            if let Some((path, index)) = text::fc_match(&format!("{}:charset={:x}", text::UI_FONT, ch as u32)) {
+                t.add_font(&path, index);
+            }
+        }
+        self.redraw_overlays();
+    }
+
+    fn info_rows(&self) -> Vec<(String, String)> {
+        let Some(path) = self.path() else { return Vec::new() };
+        let mut rows = vec![("Name".to_string(), Self::name_of(path))];
+        let p = self.current();
+        let info = p.and_then(|p| p.info.as_ref());
+        match info {
+            Some(i) => {
+                rows.push(("Size".into(), format!("{} \u{d7} {} pixels", i.width, i.height)));
+                rows.push(("File size".into(), format!("{} ({} bytes)", human_bytes(i.bytes), group_digits(i.bytes))));
+                rows.push(("Format".into(), format!("{}{}", i.format.map_or("Unknown", |f| f.name()), if i.animated { ", animated" } else { "" })));
+                rows.push(("Taken".into(), i.taken.clone().unwrap_or_else(|| "Not recorded".into())));
+                rows.push(("Camera".into(), i.camera.clone().unwrap_or_else(|| "Not recorded".into())));
+            }
+            None => rows.push(("Status".into(), p.and_then(|p| p.error.clone()).unwrap_or_else(|| "Loading".into()))),
+        }
+        rows.push(("Position".into(), format!("{} of {}", self.cur + 1, self.files.len())));
+        rows
+    }
+
+    // Input.
+
+    pub fn input(&mut self, wl: &mut Wl, ev: Input) {
+        match ev {
+            Input::Key { keysym, utf8, mods, .. } => self.key(wl, keysym, &utf8, mods),
+            Input::Move { x, y } => {
+                let (x, y) = (x * self.scale, y * self.scale);
+                if let (Some((dx0, dy0)), Some(img)) = (self.drag, self.img()) {
+                    self.view.pan(x - dx0, y - dy0, img, self.win);
+                    self.drag = Some((x, y));
+                    self.after_view_change();
+                }
+                self.pointer = (x, y);
+                self.update_cursor(wl);
+            }
+            Input::Leave => self.drag = None,
+            Input::Button { button: BTN_LEFT, pressed } => {
+                if !pressed {
+                    self.drag = None;
+                    self.update_cursor(wl);
+                    return;
+                }
+                if self.grid.is_some() {
+                    let layout = self.grid_layout();
+                    let scroll = self.grid.as_ref().map_or(0, |g| g.scroll);
+                    if let Some(i) = layout.hit(self.pointer.0 as i32, self.pointer.1 as i32, scroll, self.files.len()) {
+                        self.open_from_grid(i);
+                    }
+                    return;
+                }
+                if self.img().is_some_and(|img| self.view.zoomed(img, self.win)) {
+                    self.drag = Some(self.pointer);
+                    self.update_cursor(wl);
+                }
+            }
+            Input::Scroll { lines, pixels, dx } => {
+                if let Some(g) = &mut self.grid {
+                    let layout = GridLayout::new(self.win.0 as i32, self.win.1 as i32, self.scale);
+                    let delta = if lines != 0.0 { lines * layout.tile as f64 * 0.5 } else { pixels * self.scale };
+                    let max = (layout.content_h(self.files.len()) - layout.view_h).max(0);
+                    g.scroll = (g.scroll + delta as i32).clamp(0, max);
+                    self.all();
+                    self.grid_follow();
+                    return;
+                }
+                if lines != 0.0 {
+                    self.zoom_by(view::STEP.powf(-lines), Some(self.pointer));
+                } else if let Some(img) = self.img()
+                    && self.view.zoomed(img, self.win)
+                {
+                    self.view.pan(-dx * self.scale, -pixels * self.scale, img, self.win);
+                    self.after_view_change();
+                }
+            }
+            Input::Pinch { factor } => self.zoom_by(factor, Some(self.pointer)),
+            Input::Focus(f) => {
+                self.focused = f;
+                self.drag = None;
+            }
+            Input::Close => self.quit = true,
+            _ => {}
+        }
+    }
+
+    fn update_cursor(&self, wl: &mut Wl) {
+        let c = if self.drag.is_some() {
+            Cursor::Grabbing
+        } else if self.grid.is_some() {
+            let scroll = self.grid.as_ref().map_or(0, |g| g.scroll);
+            if self.grid_layout().hit(self.pointer.0 as i32, self.pointer.1 as i32, scroll, self.files.len()).is_some() { Cursor::Pointer } else { Cursor::Default }
+        } else if self.img().is_some_and(|img| self.view.zoomed(img, self.win)) {
+            Cursor::Grab
+        } else {
+            Cursor::Default
+        };
+        wl.set_cursor(c);
+    }
+
+    fn zoom_by(&mut self, factor: f64, about: Option<(f64, f64)>) {
+        let Some(img) = self.img() else { return };
+        let inside = |p: (f64, f64)| p.0 >= 0.0 && p.1 >= 0.0 && p.0 < self.win.0 as f64 && p.1 < self.win.1 as f64;
+        let (px, py) = about.filter(|&p| inside(p)).unwrap_or((self.win.0 as f64 / 2.0, self.win.1 as f64 / 2.0));
+        self.view.zoom_about(factor, px, py, img, self.win);
+        self.after_view_change();
+    }
+
+    fn after_view_change(&mut self) {
+        self.ask_current();
+        self.damage_picture();
+        self.a11y_dirty = true;
+    }
+
+    fn key(&mut self, wl: &mut Wl, sym: u32, utf8: &str, mods: Mods) {
+        let ctrl = mods.ctrl;
+        if ctrl {
+            match sym {
+                k::KEY_c | k::KEY_C => self.copy(wl),
+                k::KEY_z | k::KEY_Z => self.undo_trash(),
+                k::KEY_q | k::KEY_Q | k::KEY_w | k::KEY_W => self.quit = true,
+                _ => {}
+            }
+            return;
+        }
+        if utf8 == "?" {
+            self.show_help = !self.show_help;
+            self.redraw_overlays();
+            self.a11y_dirty = true;
+            return;
+        }
+        if self.grid.is_some() && self.grid_key(sym) {
+            return;
+        }
+        let img = self.img();
+        let zoomed = img.is_some_and(|img| self.view.zoomed(img, self.win));
+        let step = (64.0 * self.scale).max(self.win.0.min(self.win.1) as f64 / 10.0);
+        match sym {
+            k::KEY_Escape => {
+                if self.show_help || self.show_info {
+                    self.show_help = false;
+                    self.show_info = false;
+                    self.redraw_overlays();
+                    self.a11y_dirty = true;
+                } else if zoomed {
+                    self.fit();
+                } else {
+                    self.quit = true;
+                }
+            }
+            k::KEY_q => self.quit = true,
+            k::KEY_Right | k::KEY_Left | k::KEY_Up | k::KEY_Down if zoomed => {
+                let (dx, dy) = match sym {
+                    k::KEY_Right => (-step, 0.0),
+                    k::KEY_Left => (step, 0.0),
+                    k::KEY_Up => (0.0, step),
+                    _ => (0.0, -step),
+                };
+                if let Some(img) = img {
+                    self.view.pan(dx, dy, img, self.win);
+                    self.after_view_change();
+                }
+            }
+            k::KEY_Right | k::KEY_Page_Down | k::KEY_n | k::KEY_KP_Page_Down => self.step(1),
+            k::KEY_Left | k::KEY_Page_Up | k::KEY_p | k::KEY_KP_Page_Up => self.step(-1),
+            k::KEY_Home | k::KEY_KP_Home => self.go(0),
+            k::KEY_End | k::KEY_KP_End => self.go(self.files.len().saturating_sub(1)),
+            k::KEY_plus | k::KEY_equal | k::KEY_KP_Add => self.zoom_by(view::STEP, Some(self.pointer)),
+            k::KEY_minus | k::KEY_KP_Subtract => self.zoom_by(1.0 / view::STEP, Some(self.pointer)),
+            k::KEY_0 | k::KEY_KP_0 => self.fit(),
+            k::KEY_1 | k::KEY_KP_1 => {
+                if let Some(img) = img {
+                    self.view.set_zoom(1.0, img, self.win);
+                    self.after_view_change();
+                }
+            }
+            k::KEY_space => self.toggle_play(),
+            k::KEY_g => self.toggle_grid(),
+            k::KEY_i => {
+                self.show_info = !self.show_info;
+                self.redraw_overlays();
+                self.a11y_dirty = true;
+            }
+            k::KEY_Delete | k::KEY_KP_Delete => self.trash_current(),
+            _ => {}
+        }
+    }
+
+    fn step(&mut self, by: isize) {
+        let n = self.files.len();
+        if n == 0 {
+            return;
+        }
+        let next = self.cur as isize + by;
+        if next < 0 {
+            self.toast("This is the first picture");
+        } else if next as usize >= n {
+            self.toast("This is the last picture");
+        } else {
+            self.go(next as usize);
+        }
+    }
+
+    fn fit(&mut self) {
+        if let Some(img) = self.img() {
+            self.view = View::fitted(img, self.win);
+            self.after_view_change();
+        }
+    }
+
+    fn toggle_play(&mut self) {
+        let animated = self.current().is_some_and(|p| p.anim.is_some());
+        if !animated {
+            return;
+        }
+        self.playing = !self.playing;
+        self.anim_due = if self.playing { Some(Instant::now()) } else { None };
+        self.toast(if self.playing { "Playing" } else { "Paused" });
+    }
+
+    // The grid.
+
+    fn grid_layout(&self) -> GridLayout {
+        GridLayout::new(self.win.0 as i32, self.win.1 as i32, self.scale)
+    }
+
+    fn toggle_grid(&mut self) {
+        if self.grid.is_some() {
+            self.grid = None;
+            self.thumbs.clear();
+            self.thumbs_asked.clear();
+            self.loader.thumbnails(Vec::new());
+        } else {
+            let layout = self.grid_layout();
+            let scroll = layout.scroll_to(self.cur, 0, self.files.len());
+            self.grid = Some(Grid { focus: self.cur, scroll });
+            self.grid_follow();
+        }
+        self.all();
+        self.a11y_dirty = true;
+    }
+
+    /// Returns true if the grid used the key.
+    fn grid_key(&mut self, sym: u32) -> bool {
+        let n = self.files.len();
+        let layout = self.grid_layout();
+        let Some(g) = &mut self.grid else { return false };
+        let cols = layout.cols;
+        let page = cols * ((layout.view_h / (layout.tile + layout.gap)).max(1) as usize);
+        let old = g.focus;
+        match sym {
+            k::KEY_Right => g.focus = (g.focus + 1).min(n.saturating_sub(1)),
+            k::KEY_Left => g.focus = g.focus.saturating_sub(1),
+            k::KEY_Down => g.focus = if g.focus + cols < n { g.focus + cols } else { g.focus },
+            k::KEY_Up => g.focus = g.focus.saturating_sub(cols).min(if g.focus >= cols { g.focus - cols } else { g.focus }),
+            k::KEY_Page_Down => g.focus = (g.focus + page).min(n.saturating_sub(1)),
+            k::KEY_Page_Up => g.focus = g.focus.saturating_sub(page),
+            k::KEY_Home => g.focus = 0,
+            k::KEY_End => g.focus = n.saturating_sub(1),
+            k::KEY_Return | k::KEY_KP_Enter => {
+                let f = g.focus;
+                self.open_from_grid(f);
+                return true;
+            }
+            k::KEY_Escape | k::KEY_g => {
+                self.toggle_grid();
+                return true;
+            }
+            k::KEY_q => return false,
+            _ => return true,
+        }
+        if g.focus != old {
+            let new_scroll = layout.scroll_to(g.focus, g.scroll, n);
+            if new_scroll != g.scroll {
+                g.scroll = new_scroll;
+                self.all();
+            } else {
+                let (a, b) = (layout.tile_rect(old, g.scroll), layout.tile_rect(g.focus, g.scroll));
+                let ring = ui::px(ui::RING + 2.0, self.scale);
+                let grow = |r: Rect| Rect::new(r.x - ring, r.y - ring, r.w + ring * 2, r.h + ring * 2);
+                self.damage = self.damage.union(grow(a)).union(grow(b));
+                // The caption names the focused tile.
+                self.damage = self.damage.union(Rect::new(0, layout.view_h, self.win.0 as i32, self.win.1 as i32 - layout.view_h));
+            }
+            self.grid_follow();
+            self.a11y_dirty = true;
+        }
+        true
+    }
+
+    fn open_from_grid(&mut self, i: usize) {
+        self.grid = None;
+        self.thumbs.clear();
+        self.thumbs_asked.clear();
+        self.loader.thumbnails(Vec::new());
+        self.go(i);
+        self.all();
+        self.a11y_dirty = true;
+    }
+
+    /// Asks for the thumbnails the grid shows now, visible ones first.
+    fn grid_follow(&mut self) {
+        let Some(g) = &self.grid else { return };
+        let layout = self.grid_layout();
+        let (vis, next) = layout.wanted(g.scroll, self.files.len());
+        let inner = (layout.tile - ui::px(8.0, self.scale) * 2).max(16) as u32;
+        let mut jobs = Vec::new();
+        for i in vis.clone().chain(next.clone()) {
+            let path = &self.files[i];
+            if self.thumbs.contains_key(path) {
+                self.tick += 1;
+                if let Some(t) = self.thumbs.get_mut(path) {
+                    t.1 = self.tick;
+                }
+                continue;
+            }
+            jobs.push(Job { path: path.clone(), kind: Kind::Thumb, want: Want::Fit(inner, inner) });
+        }
+        self.thumbs_asked = jobs.iter().map(|j| j.path.clone()).collect();
+        self.loader.thumbnails(jobs);
+        self.trim_thumbs();
+    }
+
+    /// Visible tiles plus a screenful of slack, least recently seen dropped first.
+    fn trim_thumbs(&mut self) {
+        let layout = self.grid_layout();
+        let per_screen = layout.cols * ((layout.view_h / (layout.tile + layout.gap)) as usize + 2);
+        let cap = per_screen * 2;
+        if self.thumbs.len() <= cap {
+            return;
+        }
+        let mut ages: Vec<(u64, PathBuf)> = self.thumbs.iter().map(|(p, (_, t))| (*t, p.clone())).collect();
+        ages.sort_unstable();
+        for (_, p) in ages.into_iter().take(self.thumbs.len() - cap) {
+            self.thumbs.remove(&p);
+        }
+    }
+
+    // Copy, Trash and undo.
+
+    fn copy(&mut self, wl: &mut Wl) {
+        let Some(path) = self.path().map(|p| p.to_path_buf()) else { return };
+        let png: Arc<OnceLock<Option<Arc<Vec<u8>>>>> = Arc::new(OnceLock::new());
+        let threads = self.threads;
+        let p2 = path.clone();
+        let make_png: Producer = Arc::new(move || png.get_or_init(|| crate::clip::png_of(&p2, threads).map(Arc::new)).clone());
+        let mut mimes: Vec<(String, Producer)> = vec![("image/png".into(), make_png)];
+        // The file as it is, too, when it's a type other programs commonly take.
+        let format = self.current().and_then(|p| p.info.as_ref()).and_then(|i| i.format);
+        if let Some(mime) = format.and_then(crate::clip::mime_of).filter(|m| *m != "image/png") {
+            let p3 = path.clone();
+            mimes.push((mime.to_string(), Arc::new(move || std::fs::read(&p3).ok().map(Arc::new))));
+        }
+        if wl.set_clipboard(Offer { mimes }) {
+            self.toast(format!("Copied {}", Self::name_of(&path)));
+        } else {
+            self.toast("This desktop has no clipboard for aliasview to use");
+        }
+    }
+
+    fn trash_current(&mut self) {
+        let Some(path) = self.path().map(|p| p.to_path_buf()) else { return };
+        let name = Self::name_of(&path);
+        match trash::trash(&trash::home_trash(), &path) {
+            Ok(t) => {
+                let at = self.cur;
+                self.trashed.push((t, at));
+                self.files.remove(at);
+                self.pictures.remove(&path);
+                if self.files.is_empty() {
+                    self.cur = 0;
+                    self.all();
+                } else {
+                    self.cur = usize::MAX;
+                    self.go(at.min(self.files.len() - 1));
+                }
+                self.toast(format!("Moved {name} to the Trash. Ctrl+Z puts it back."));
+            }
+            Err(e) => self.toast(format!("Couldn't move {name} to the Trash: {e}")),
+        }
+    }
+
+    fn undo_trash(&mut self) {
+        let Some((t, at)) = self.trashed.pop() else {
+            self.toast("Nothing to put back");
+            return;
+        };
+        let name = Self::name_of(&t.original);
+        match trash::restore(&t) {
+            Ok(()) => {
+                let at = at.min(self.files.len());
+                self.files.insert(at, t.original.clone());
+                self.cur = usize::MAX;
+                self.go(at);
+                self.toast(format!("Put back {name}"));
+            }
+            Err(e) => {
+                self.toast(format!("Couldn't put back {name}: {e}"));
+            }
+        }
+    }
+
+    // Drawing.
+
+    /// Draws everything inside the damage, and returns it.
+    pub fn paint(&mut self) -> Rect {
+        let (w, h) = (self.win.0 as i32, self.win.1 as i32);
+        let damage = std::mem::take(&mut self.damage).intersect(Rect::new(0, 0, w, h));
+        if damage.is_empty() || self.frame.len() < (w * h) as usize {
+            return Rect::default();
+        }
+        let wants_text = self.show_info || self.show_help || self.toast.is_some() || self.grid.is_some() || self.current().is_some_and(|p| p.screen.is_none()) || self.files.is_empty();
+        if wants_text {
+            self.ensure_text();
+        }
+        let mut damage = damage;
+        if self.grid.is_some() {
+            self.paint_grid(damage);
+        } else {
+            damage = self.paint_picture(damage);
+        }
+        self.paint_overlays(damage);
+        self.find_fallbacks();
+        damage
+    }
+
+    fn paint_picture(&mut self, damage: Rect) -> Rect {
+        let (w, h) = (self.win.0 as i32, self.win.1 as i32);
+        let bg = self.colors.base;
+        let threads = self.threads;
+        let Some(img) = self.img() else {
+            let mut c = Canvas::new(&mut self.frame, w, h);
+            c.set_clip(damage);
+            c.fill(damage, bg);
+            let msg = if self.files.is_empty() {
+                Some("No pictures left. Ctrl+Z puts the last one back.".to_string())
+            } else {
+                self.current().and_then(|p| p.error.clone()).map(|e| format!("Can't show {}: {e}", self.name()))
+            };
+            self.drawn = None;
+            if let Some(msg) = msg {
+                let colors = self.colors;
+                let scale = self.scale;
+                if let Some(t) = self.text.as_mut() {
+                    let mut c = Canvas::new(&mut self.frame, w, h);
+                    c.set_clip(damage);
+                    let tw = t.measure(&msg);
+                    let x = ((w as f32 - tw) / 2.0).max(ui::px(ui::MARGIN, scale) as f32);
+                    t.draw_fitted(&mut c, &msg, x, h / 2, (w - ui::px(ui::MARGIN, scale) * 2) as f32, colors.foreground);
+                }
+            }
+            return damage;
+        };
+        let at = self.view.placement(img, self.win);
+        let path = self.files[self.cur].clone();
+        let p = self.pictures.get(&path).expect("img implies an entry");
+        let level = match (&p.zoom, &p.screen) {
+            (Some(z), _) => Some(Level { px: z, scale: z.w as f64 / img.0 as f64 }),
+            (None, Some(s)) => Some(Level { px: s, scale: s.w as f64 / img.0 as f64 }),
+            _ => None,
+        };
+        let Some(level) = level else {
+            Canvas::new(&mut self.frame, w, h).fill(damage, bg);
+            return damage;
+        };
+        let key = level.px.px.as_ptr() as usize;
+        // A pan with nothing else changed: move what's drawn and fill the gap.
+        let full = Rect::new(0, 0, w, h);
+        let overlays = self.show_info || self.show_help || self.toast.is_some();
+        let frame = &mut self.frame;
+        if let Some((prev, prev_key)) = self.drawn
+            && prev_key == key
+            && damage == full
+            && !overlays
+            && (prev.w - at.w).abs() < 1e-9
+            && (prev.h - at.h).abs() < 1e-9
+            && (prev.x != at.x || prev.y != at.y)
+        {
+            let (dx, dy) = ((at.x - prev.x) as i32, (at.y - prev.y) as i32);
+            for strip in render::shift(frame, w, h, full, dx, dy) {
+                render::draw(frame, w, h, strip, &level, at, self.view.zoom, bg, threads);
+            }
+        } else {
+            render::draw(frame, w, h, damage, &level, at, self.view.zoom, bg, threads);
+        }
+        self.drawn = Some((at, key));
+        damage
+    }
+
+    fn paint_grid(&mut self, damage: Rect) {
+        let (w, h) = (self.win.0 as i32, self.win.1 as i32);
+        let layout = self.grid_layout();
+        let Some(g) = &self.grid else { return };
+        let (focus, scroll) = (g.focus, g.scroll);
+        let colors = self.colors;
+        let scale = self.scale;
+        let mut c = Canvas::new(&mut self.frame, w, h);
+        c.set_clip(damage);
+        c.fill(damage, colors.base);
+        c.set_clip(damage.intersect(Rect::new(0, 0, w, layout.view_h)));
+        let ring = ui::px(ui::RING, scale).max(2);
+        let ring_gap = ui::px(2.0, scale).max(1);
+        let (vis, _) = layout.wanted(scroll, self.files.len());
+        for i in vis {
+            let r = layout.tile_rect(i, scroll);
+            if !r.intersects(damage) {
+                continue;
+            }
+            c.rrect(r, ui::px(ui::RADIUS, scale), colors.panel);
+            if let Some((t, _)) = self.thumbs.get(&self.files[i]) {
+                let (tx, ty) = (r.x + (r.w - t.w as i32) / 2, r.y + (r.h - t.h as i32) / 2);
+                let at = view::Placement { x: tx as i64, y: ty as i64, w: t.w as f64, h: t.h as f64 };
+                let clip = c.clip().intersect(Rect::new(tx, ty, t.w as i32, t.h as i32));
+                render::draw(c.px, w, h, clip, &Level { px: t, scale: 1.0 }, at, 1.0, colors.panel, 1);
+            }
+            if i == focus {
+                let o = ring + ring_gap;
+                c.frame(Rect::new(r.x - o, r.y - o, r.w + o * 2, r.h + o * 2), ring, colors.accent);
+            }
+        }
+        // The caption bar: the focused tile's name, which the ring alone wouldn't say.
+        let bar = Rect::new(0, layout.view_h, w, h - layout.view_h);
+        c.set_clip(damage);
+        c.fill(bar, colors.panel);
+        let caption = format!("{} ({} of {})", self.files.get(focus).map(|p| Self::name_of(p)).unwrap_or_default(), focus + 1, self.files.len());
+        if let Some(t) = self.text.as_mut() {
+            let y = bar.y + ((bar.h as f32 + t.ascent - t.descent) / 2.0) as i32;
+            let m = ui::px(ui::MARGIN, scale);
+            t.draw_fitted(&mut c, &caption, m as f32, y, (w - m * 2) as f32, colors.foreground);
+        }
+    }
+
+    fn paint_overlays(&mut self, damage: Rect) {
+        let (w, h) = (self.win.0 as i32, self.win.1 as i32);
+        let colors = self.colors;
+        let scale = self.scale;
+        let info = self.show_info.then(|| self.info_rows());
+        let help: Option<Vec<(String, String)>> = self.show_help.then(|| ui::KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        let toast = self.toast.as_ref().map(|(m, _)| m.clone());
+        let Some(t) = self.text.as_mut() else { return };
+        let mut c = Canvas::new(&mut self.frame, w, h);
+        c.set_clip(damage);
+        let mut rects = Vec::new();
+        if let Some(rows) = info {
+            rects.push(ui::draw_rows(&mut c, t, &colors, scale, "Picture info", &rows, Anchor::TopRight));
+        }
+        if let Some(rows) = help {
+            rects.push(ui::draw_rows(&mut c, t, &colors, scale, "Keys", &rows, Anchor::Centre));
+        }
+        if let Some(msg) = toast {
+            rects.push(ui::draw_toast(&mut c, t, &colors, scale, &msg));
+        }
+        self.overlay_rects = rects;
+    }
+
+    // Accessibility.
+
+    pub fn snapshot_tree(&self) -> accesskit::TreeUpdate {
+        let title = self.window_title();
+        let picture = match self.current() {
+            _ if self.files.is_empty() => "No pictures left".to_string(),
+            Some(p) if p.error.is_some() => format!("{}, {} of {}, can't be shown: {}", self.name(), self.cur + 1, self.files.len(), p.error.as_deref().unwrap_or("")),
+            Some(p) if p.screen.is_none() => format!("{}, {} of {}, loading", self.name(), self.cur + 1, self.files.len()),
+            _ => format!("{}, {} of {}", self.name(), self.cur + 1, self.files.len()),
+        };
+        let s = self.scale.max(1e-6);
+        let bounds = match self.img() {
+            Some(img) => {
+                let at = self.view.placement(img, self.win);
+                accesskit::Rect::new(at.x as f64 / s, at.y as f64 / s, (at.x as f64 + at.w) / s, (at.y as f64 + at.h) / s)
+            }
+            None => accesskit::Rect::new(0.0, 0.0, self.win.0 as f64 / s, self.win.1 as f64 / s),
+        };
+        let snap = Snapshot {
+            title: &title,
+            picture,
+            bounds,
+            info: self.show_info.then(|| self.info_rows()),
+            help: self.show_help.then(|| ui::KEYS.to_vec()),
+            grid: self.grid.as_ref().map(|g| (self.files.iter().map(|p| Self::name_of(p)).collect(), g.focus)),
+            status: self.toast.as_ref().map(|(m, _)| m.as_str()),
+        };
+        a11y::tree(&snap)
+    }
+
+    pub fn a11y_action(&mut self, req: accesskit::ActionRequest) {
+        let Some(i) = a11y::tile_index(req.target_node) else { return };
+        if i >= self.files.len() {
+            return;
+        }
+        match req.action {
+            accesskit::Action::Click => self.open_from_grid(i),
+            accesskit::Action::Focus => {
+                if let Some(g) = &mut self.grid {
+                    g.focus = i;
+                    let layout = GridLayout::new(self.win.0 as i32, self.win.1 as i32, self.scale);
+                    g.scroll = layout.scroll_to(i, g.scroll, self.files.len());
+                    self.all();
+                    self.a11y_dirty = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn human_bytes(b: u64) -> String {
+    let units = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut v = b as f64;
+    let mut u = 0;
+    while v >= 1000.0 && u < units.len() - 1 {
+        v /= 1000.0;
+        u += 1;
+    }
+    if u == 0 { format!("{b} bytes") } else { format!("{v:.1} {}", units[u]) }
+}
+
+pub fn group_digits(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_read_like_a_file_manager() {
+        assert_eq!(human_bytes(7_731_556), "7.7 MB");
+        assert_eq!(human_bytes(999), "999 bytes");
+        assert_eq!(group_digits(7_731_556), "7,731,556");
+        assert_eq!(group_digits(12), "12");
+    }
+}
