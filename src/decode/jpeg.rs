@@ -41,10 +41,11 @@ const LUT_BITS: u32 = 11;
 
 struct Huff {
     /// By the next `LUT_BITS` bits: code length << 8 | symbol, or 0 for a longer code.
-    lut: Vec<u16>,
+    lut: [u16; 1 << LUT_BITS],
     /// For AC tables, the next `LUT_BITS` bits holding a whole code and its value:
-    /// value << 8 | run << 4 | bits used. 0 if they don't.
-    fast_ac: Vec<i16>,
+    /// value << 8 | run << 4 | bits used. 0 if they don't. A value of 0 is end of block
+    /// (run 0) or sixteen zeros (run 15).
+    fast_ac: [i16; 1 << LUT_BITS],
     maxcode: [i32; 18],
     valoff: [i32; 17],
     vals: [u8; 256],
@@ -52,7 +53,7 @@ struct Huff {
 
 impl Huff {
     fn new(counts: &[u8; 16], vals: &[u8], ac: bool) -> Result<Huff, Error> {
-        let mut h = Huff { lut: vec![0; 1 << LUT_BITS], fast_ac: Vec::new(), maxcode: [-1; 18], valoff: [0; 17], vals: [0; 256] };
+        let mut h = Huff { lut: [0; 1 << LUT_BITS], fast_ac: [0; 1 << LUT_BITS], maxcode: [-1; 18], valoff: [0; 17], vals: [0; 256] };
         h.vals[..vals.len()].copy_from_slice(vals);
         let mut code: i32 = 0;
         let mut k = 0usize;
@@ -80,7 +81,6 @@ impl Huff {
         }
         h.maxcode[17] = i32::MAX;
         if ac {
-            h.fast_ac = vec![0; 1 << LUT_BITS];
             for peek in 0..(1usize << LUT_BITS) {
                 let e = h.lut[peek];
                 let len = (e >> 8) as u32;
@@ -89,7 +89,15 @@ impl Huff {
                 }
                 let rs = e & 255;
                 let (run, size) = ((rs >> 4) as u32, (rs & 15) as u32);
-                if size == 0 || len + size > LUT_BITS {
+                // End of block and the run of sixteen zeros go in too, with value 0, which
+                // no real coefficient has.
+                if size == 0 {
+                    if run == 0 || run == 15 {
+                        h.fast_ac[peek] = (run as i32 * 16 + len as i32) as i16;
+                    }
+                    continue;
+                }
+                if len + size > LUT_BITS {
                     continue;
                 }
                 let m = ((peek as u32) >> (LUT_BITS - len - size)) & ((1 << size) - 1);
@@ -161,6 +169,14 @@ impl<'a> Bits<'a> {
                 self.n += 8;
             }
         }
+    }
+
+    /// Consumes bits the caller knows are there: after a refill there are at least 32,
+    /// and no code plus value needs more.
+    #[inline(always)]
+    fn skip(&mut self, k: u32) {
+        self.buf <<= k;
+        self.n -= k;
     }
 
     #[inline(always)]
@@ -406,8 +422,9 @@ impl Jpeg {
         Layout { mcux: self.width.div_ceil(8 * self.hmax), mcuy: self.height.div_ceil(8 * self.vmax), slots, hv }
     }
 
-    /// Decodes at N/8 scale into premultiplied ARGB.
-    pub fn decode(&self, file: &[u8], n: u32, threads: usize) -> Result<crate::pixels::Pixels, Error> {
+    /// Decodes at N/8 scale into premultiplied ARGB, shrunk the rest of the way to
+    /// `target` by area averaging.
+    pub fn decode(&self, file: &[u8], n: u32, target: (u32, u32), threads: usize) -> Result<crate::pixels::Pixels, Error> {
         let n = n.clamp(1, 8);
         let lay = self.layout();
         if lay.slots.len() > 10 {
@@ -442,13 +459,14 @@ impl Jpeg {
             decode_blind(&ctx, total, n, k, &qt, &idct, threads)
         };
         drop(ent);
-        Ok(self.colour(&lay, &samples, n, threads))
+        let (sw, sh) = self.scaled_size(n);
+        let target = if target.0 <= sw && target.1 <= sh && target.0 > 0 && target.1 > 0 { target } else { (sw, sh) };
+        Ok(self.colour(&lay, &samples, n, target, threads))
     }
 
     /// Turns the decoded blocks into pixels, MCU row by MCU row on every core.
-    fn colour(&self, lay: &Layout, samples: &[u8], n: u32, threads: usize) -> crate::pixels::Pixels {
+    fn colour(&self, lay: &Layout, samples: &[u8], n: u32, target: (u32, u32), threads: usize) -> crate::pixels::Pixels {
         let (w, h) = self.scaled_size(n);
-        let mut out = crate::pixels::Pixels::new(w, h, true);
         let bpm = lay.slots.len();
         let nn = (n * n) as usize;
         // For each scan component, its first slot in the MCU.
@@ -477,47 +495,56 @@ impl Jpeg {
                     .collect()
             })
             .collect();
-        let mcu_rows = lay.mcuy as usize;
-        let threads = threads.clamp(1, 64).min(mcu_rows.max(1));
-        let per = mcu_rows.div_ceil(threads);
         let wz = w as usize;
         let mcu_size = bpm * nn;
-        std::thread::scope(|s| {
-            for (ti, chunk) in out.px.chunks_mut(per * th * wz).enumerate() {
-                let offs = &offs;
-                s.spawn(move || {
-                    for (ri, line) in chunk.chunks_mut(wz).enumerate() {
-                        let y = ti * per * th + ri;
-                        let (my, yin) = (y / th, y % th);
-                        let row_base = my * lay.mcux as usize * mcu_size;
-                        let tile_row = yin * tw;
-                        for (mx, tile) in line.chunks_mut(tw).enumerate() {
-                            let base = row_base + mx * mcu_size;
-                            let Some(m) = samples.get(base..base + mcu_size) else { break };
-                            let at = |c: usize, i: usize| m[offs[c][tile_row + i] as usize];
-                            match (offs.len(), rgb) {
-                                (1, _) => {
-                                    for (i, p) in tile.iter_mut().enumerate() {
-                                        let v = at(0, i) as u32;
-                                        *p = crate::pixels::argb(255, v, v, v);
-                                    }
-                                }
-                                (_, true) => {
-                                    for (i, p) in tile.iter_mut().enumerate() {
-                                        *p = crate::pixels::argb(255, at(0, i) as u32, at(1, i) as u32, at(2, i) as u32);
-                                    }
-                                }
-                                _ => {
-                                    for (i, p) in tile.iter_mut().enumerate() {
-                                        *p = ycc(at(0, i), at(1, i), at(2, i));
-                                    }
-                                }
-                            }
+        let mcux = lay.mcux as usize;
+        let row = move |y: u32, line: &mut [u32]| {
+            let y = y as usize;
+            let (my, yin) = (y / th, y % th);
+            let row_base = my * mcux * mcu_size;
+            let tile_row = yin * tw;
+            for (mx, tile) in line[..wz].chunks_mut(tw).enumerate() {
+                let base = row_base + mx * mcu_size;
+                let Some(m) = samples.get(base..base + mcu_size) else { break };
+                let at = |c: usize, i: usize| m[offs[c][tile_row + i] as usize];
+                match (offs.len(), rgb) {
+                    (1, _) => {
+                        for (i, p) in tile.iter_mut().enumerate() {
+                            let v = at(0, i) as u32;
+                            *p = crate::pixels::argb(255, v, v, v);
                         }
                     }
-                });
+                    (_, true) => {
+                        for (i, p) in tile.iter_mut().enumerate() {
+                            *p = crate::pixels::argb(255, at(0, i) as u32, at(1, i) as u32, at(2, i) as u32);
+                        }
+                    }
+                    _ => {
+                        for (i, p) in tile.iter_mut().enumerate() {
+                            *p = ycc(at(0, i), at(1, i), at(2, i));
+                        }
+                    }
+                }
             }
-        });
+        };
+        let mut out = crate::pixels::Pixels::new(target.0, target.1, true);
+        if target == (w, h) {
+            let threads = threads.clamp(1, 16).min(h as usize).max(1);
+            let per = (h as usize).div_ceil(threads);
+            std::thread::scope(|s| {
+                for (ti, chunk) in out.px.chunks_mut(per * wz).enumerate() {
+                    let row = &row;
+                    s.spawn(move || {
+                        for (ri, line) in chunk.chunks_mut(wz).enumerate() {
+                            row((ti * per + ri) as u32, line);
+                        }
+                    });
+                }
+            });
+        } else {
+            // Colour and shrink in one pass, so the N/8 picture never exists whole.
+            crate::pixels::area_from(&row, w, h, (0.0, 0.0, w as f64, h as f64), &mut out.px, target.0, target.1, threads);
+        }
         out
     }
 }
@@ -653,23 +680,28 @@ fn block<const K: usize>(b: &mut Bits, t: &SlotTables, pred: &mut i16, out: &mut
     let diff = if s == 0 { 0 } else { b.receive_extend(s) };
     *pred = pred.wrapping_add(diff as i16);
     out[0] = *pred;
+    let ac = t.ac;
+    let fast = &ac.fast_ac;
     let mut k = 1usize;
     while k < 64 {
         if b.n < 32 {
             b.refill();
         }
-        let peek = (b.buf >> (64 - LUT_BITS)) as usize;
-        let f = t.ac.fast_ac[peek];
+        let f = fast[(b.buf >> (64 - LUT_BITS)) as usize];
         if f != 0 {
-            k += ((f >> 4) & 15) as usize;
-            b.consume((f & 15) as u32);
+            b.skip((f & 15) as u32);
+            let (v, run) = (f >> 8, ((f >> 4) & 15) as usize);
+            if v == 0 && run == 0 {
+                break;
+            }
+            k += run;
             if k <= K {
-                out[k] = f >> 8;
+                out[k] = v;
             }
             k += 1;
             continue;
         }
-        let rs = t.ac.decode(b);
+        let rs = ac.decode(b);
         let (r, s) = ((rs >> 4) as usize, (rs & 15) as u32);
         if s == 0 {
             if r == 15 {
@@ -680,7 +712,7 @@ fn block<const K: usize>(b: &mut Bits, t: &SlotTables, pred: &mut i16, out: &mut
         }
         k += r;
         let v = b.receive_extend(s);
-        if k <= K && k < 64 {
+        if k <= K {
             out[k] = v as i16;
         }
         k += 1;
@@ -1056,7 +1088,23 @@ impl Idct {
     /// `coefs` in zigzag order, DC first; writes NxN samples.
     pub fn run(&self, coefs: &[i16; 64], dc_delta: i16, q: &[u16; 64], out: &mut [u8]) {
         let n = self.n as usize;
-        let dc = coefs[0].wrapping_add(dc_delta) as f32 * q[0] as f32;
+        let px = |v: i32| ((v + 4) >> 3).wrapping_add(128).clamp(0, 255) as u8;
+        let dci = coefs[0].wrapping_add(dc_delta) as i32 * q[0] as i32;
+        if n == 1 {
+            out[0] = px(dci);
+            return;
+        }
+        if n == 2 {
+            // At quarter scale every basis value is +-1/(2*sqrt 2), so the transform is
+            // sums and differences over 8.
+            let (f01, f10, f11) = (coefs[1] as i32 * q[1] as i32, coefs[2] as i32 * q[2] as i32, coefs[4] as i32 * q[4] as i32);
+            out[0] = px(dci + f01 + f10 + f11);
+            out[1] = px(dci - f01 + f10 - f11);
+            out[2] = px(dci + f01 - f10 - f11);
+            out[3] = px(dci - f01 - f10 + f11);
+            return;
+        }
+        let dc = dci as f32;
         let mut f = [0f32; 64];
         let mut ac = false;
         for &(k, u, v) in &self.used[1..] {
@@ -1066,18 +1114,8 @@ impl Idct {
                 ac = true;
             }
         }
-        if n == 2 && ac {
-            // At quarter scale every basis value is +-1/(2*sqrt 2), so it's sums and differences.
-            let (f01, f10, f11) = (coefs[1] as f32 * q[1] as f32, coefs[2] as f32 * q[2] as f32, coefs[4] as f32 * q[4] as f32);
-            let px = |v: f32| (v / 8.0 + 128.5).clamp(0.0, 255.0) as u8;
-            out[0] = px(dc + f01 + f10 + f11);
-            out[1] = px(dc - f01 + f10 - f11);
-            out[2] = px(dc + f01 - f10 - f11);
-            out[3] = px(dc - f01 - f10 + f11);
-            return;
-        }
         if !ac {
-            // Flat block: the common case, and the only one at 1/8.
+            // Flat block: the common case.
             let v = (dc / 8.0 + 128.5).clamp(0.0, 255.0) as u8;
             out[..n * n].fill(v);
             return;

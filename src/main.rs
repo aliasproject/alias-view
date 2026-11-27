@@ -75,7 +75,12 @@ fn main() {
 }
 
 fn threads() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get())
+    if let Some(n) = std::env::var("ALIASVIEW_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0) {
+        return n;
+    }
+    // Past 16 threads a decode gets barely faster here and costs more CPU: the extra
+    // threads land on hyperthread siblings and efficiency cores.
+    std::thread::available_parallelism().map_or(1, |n| n.get()).min(16)
 }
 
 /// The window for a picture, in logical pixels: the picture at actual size, shrunk to
@@ -135,6 +140,8 @@ fn memory() -> (u64, u64) {
 }
 
 fn run(o: Opening) -> i32 {
+    let stamp = std::env::var_os("ALIASVIEW_STAMP").is_some();
+    let _ = START_MS.set(monotonic_ns() as f64 / 1e6);
     let threads = threads();
     let first = o.files[o.start].clone();
     let loader = Loader::new(threads);
@@ -163,6 +170,7 @@ fn run(o: Opening) -> i32 {
     }
 
     let colors = theme::load(&theme::Paths::from_env());
+    mark(stamp, "theme read");
     let mut wl = match wl::Wl::connect() {
         Ok(w) => w,
         Err(e) => {
@@ -170,6 +178,7 @@ fn run(o: Opening) -> i32 {
             return 1;
         }
     };
+    mark(stamp, "connected");
     let (screen, scale) = wl.likely_output().map(|o| o.logical_and_scale()).unwrap_or(((1920, 1080), 1.0));
     // A broken file says nothing here and closes the channel; the window still opens
     // to say what's wrong.
@@ -178,6 +187,7 @@ fn run(o: Opening) -> i32 {
     let (lw, lh) = window_for(img, screen, scale);
     let phys = ((lw as f64 * scale).round() as u32, (lh as f64 * scale).round() as u32);
     let _ = box_tx.send(Want::Fit(phys.0, phys.1));
+    mark(stamp, "headers read");
 
     let mut app = App::new(o.files, o.start, colors, loader, threads);
     let entry = app.pictures.entry(first.clone()).or_default();
@@ -193,7 +203,7 @@ fn run(o: Opening) -> i32 {
     let mut a11y: Option<a11y::A11y> = None;
     let mut first_frame = true;
     let mut configured_at: Option<Instant> = None;
-    let stamp = std::env::var_os("ALIASVIEW_STAMP").is_some();
+    mark(stamp, "window opened");
 
     loop {
         if let Err(e) = wl.queue.dispatch_pending(&mut wl.state) {
@@ -217,6 +227,7 @@ fn run(o: Opening) -> i32 {
         }
         wake::drain();
         while let Ok(d) = app.loader.done.try_recv() {
+            mark(stamp, "decoded");
             app.done(d);
         }
         if let Some(rx) = &folder
@@ -274,8 +285,10 @@ fn run(o: Opening) -> i32 {
                     });
                     folder = Some(rx);
                 }
+                mark(stamp, "first frame sent");
                 a11y = Some(a11y::A11y::start(app.snapshot_tree(), app.focused));
                 app.a11y_dirty = false;
+                mark(stamp, "accessibility started");
             }
         }
         if app.a11y_dirty
@@ -333,6 +346,16 @@ fn run(o: Opening) -> i32 {
         }
     }
 }
+
+/// With `ALIASVIEW_STAMP` set, says how far startup has got and the CPU spent so far.
+fn mark(on: bool, what: &str) {
+    if on {
+        let cpu = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
+        eprintln!("aliasview: {what} at {:.1} ms wall, {:.1} ms cpu", monotonic_ns() as f64 / 1e6 - START_MS.get().copied().unwrap_or(0.0), cpu.tv_sec as f64 * 1000.0 + cpu.tv_nsec as f64 / 1e6);
+    }
+}
+
+static START_MS: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
 
 fn monotonic_ns() -> u128 {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);

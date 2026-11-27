@@ -207,7 +207,7 @@ fn decode_jpeg(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&
     match jpeg::Jpeg::parse(&data) {
         Ok(j) => {
             let n = j.scale_for(target.0, target.1);
-            let p = j.decode(&data, n, threads).map_err(|e| format!("broken JPEG ({e:?})"))?;
+            let p = j.decode(&data, n, target, threads).map_err(|e| format!("broken JPEG ({e:?})"))?;
             drop(data);
             Ok(still(finish(p, target, ex.orientation, threads)))
         }
@@ -363,9 +363,23 @@ fn decode_svg(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want) ->
     use resvg::{tiny_skia, usvg};
     let data = std::fs::read(path).map_err(|e| describe(&e))?;
     let mut opt = usvg::Options { resources_dir: path.parent().map(|p| p.to_path_buf()), ..Default::default() };
-    // Finding the system's fonts takes a while, and most SVGs have no text.
-    if memchr_text(&data) {
-        opt.fontdb_mut().load_system_fonts();
+    // Most SVGs have no text. For those that do, loading every font on the system takes
+    // a quarter of a second, so only fontconfig's choice for each generic family loads.
+    if has_text(&data) {
+        let db = opt.fontdb_mut();
+        for generic in ["sans-serif", "serif", "monospace"] {
+            let Some((file, _)) = crate::text::fc_match(generic) else { continue };
+            let before = db.len();
+            if db.load_font_file(&file).is_err() || db.len() == before {
+                continue;
+            }
+            let Some(family) = db.faces().last().and_then(|f| f.families.first()).map(|f| f.0.clone()) else { continue };
+            match generic {
+                "sans-serif" => db.set_sans_serif_family(family),
+                "serif" => db.set_serif_family(family),
+                _ => db.set_monospace_family(family),
+            }
+        }
     }
     let tree = usvg::Tree::from_data(&data, &opt).map_err(|e| format!("broken SVG ({e})"))?;
     let size = tree.size();
@@ -397,7 +411,7 @@ fn decode_svg(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want) ->
 }
 
 /// Whether an SVG might have text, so needs fonts.
-fn memchr_text(data: &[u8]) -> bool {
+fn has_text(data: &[u8]) -> bool {
     data.windows(5).any(|w| w == b"<text")
 }
 

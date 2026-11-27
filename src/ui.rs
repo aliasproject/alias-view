@@ -90,8 +90,7 @@ pub fn draw_rows(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, t
         Anchor::Centre => ((c.w - a.w) / 2, (c.h - a.h) / 2),
     };
     let r = Rect::new(x.max(0), y.max(0), a.w, a.h);
-    c.rrect(r, px(RADIUS, scale), colors.panel);
-    c.frame(r, px(1.0, scale).max(1), colors.border);
+    panel(c, r, colors, scale);
     let mid = ((lh as f32 + text.ascent - text.descent) / 2.0) as i32;
     let base = |line: i32| r.y + pad + lh * line + mid;
     text.draw_fitted(c, title, (r.x + pad) as f32, base(0), (a.w - pad * 2) as f32, colors.foreground);
@@ -121,6 +120,13 @@ pub fn draw_rows(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, t
     r
 }
 
+/// A rounded panel with a one-pixel border that follows the corners.
+fn panel(c: &mut Canvas, r: Rect, colors: &Colors, scale: f64) {
+    let (radius, b) = (px(RADIUS, scale), px(1.0, scale).max(1));
+    c.rrect(r, radius, colors.border);
+    c.rrect(Rect::new(r.x + b, r.y + b, r.w - b * 2, r.h - b * 2), (radius - b).max(0), colors.panel);
+}
+
 #[derive(Clone, Copy)]
 pub enum Anchor {
     TopRight,
@@ -130,8 +136,7 @@ pub enum Anchor {
 /// A one-line message along the bottom.
 pub fn draw_toast(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, msg: &str) -> Rect {
     let r = toast_rect(c.w, c.h, text, scale, msg);
-    c.rrect(r, px(RADIUS, scale), colors.panel);
-    c.frame(r, px(1.0, scale).max(1), colors.border);
+    panel(c, r, colors, scale);
     let pad = px(PAD, scale);
     let y = r.y + ((r.h as f32 + text.ascent - text.descent) / 2.0) as i32;
     text.draw_fitted(c, msg, (r.x + pad) as f32, y, (r.w - pad * 2) as f32, colors.foreground);
