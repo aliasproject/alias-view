@@ -25,7 +25,9 @@
 //! date and camera here.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -45,10 +47,23 @@ const HELPER_DEADLINE: Duration = Duration::from_secs(30);
 const HELPER_MEMORY: u64 = 4 << 30;
 
 pub fn decode(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&Info) -> Want) -> Result<Decoded, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = own_exe().map_err(|e| e.to_string())?;
     let mut helper = Command::new(exe);
     helper.arg(HELPER_ARG).arg(path);
     talk(helper, info, threads, want, HELPER_DEADLINE)
+}
+
+/// This program, to start again as the helper. After a package upgrade replaces the
+/// running file, `current_exe` names ".../aliasview (deleted)", which can't be started:
+/// the new file at the same path is used then. Without one, `/proc/self/exe` still
+/// reaches the running file itself.
+fn own_exe() -> std::io::Result<PathBuf> {
+    Ok(undeleted(std::env::current_exe()?, Path::new("/proc/self/exe")))
+}
+
+fn undeleted(exe: PathBuf, running: &Path) -> PathBuf {
+    let Some(path) = exe.as_os_str().as_bytes().strip_suffix(b" (deleted)").map(|b| Path::new(OsStr::from_bytes(b))) else { return exe };
+    if path.is_file() { path.to_path_buf() } else { running.to_path_buf() }
 }
 
 /// Runs a helper and speaks its protocol, killing it at the deadline.
@@ -337,6 +352,20 @@ mod tests {
         let err = talk(sh("echo nonsense; exec head -c 100000000 /dev/zero"), &mut heic(), 1, |_| Want::Full, Duration::from_secs(20)).err().unwrap();
         assert!(err.contains("stopped"), "{err}");
         assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn after_an_upgrade_the_helper_starts_from_the_new_file() {
+        let dir = std::env::temp_dir().join(format!("aliasview-exe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("aliasview");
+        std::fs::write(&exe, b"new").unwrap();
+        let running = Path::new("/proc/self/exe");
+        assert_eq!(undeleted(dir.join("aliasview (deleted)"), running), exe);
+        assert_eq!(undeleted(exe.clone(), running), exe);
+        // Removed and not replaced: the running file itself.
+        assert_eq!(undeleted(dir.join("gone (deleted)"), running), running);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

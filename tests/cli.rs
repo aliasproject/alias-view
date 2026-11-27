@@ -185,6 +185,31 @@ fn every_format_decodes_at_window_size_full_size_and_as_a_thumbnail() {
 }
 
 #[test]
+fn heic_still_decodes_after_the_binary_is_replaced_or_removed() {
+    use std::os::fd::AsRawFd;
+    let s = Scratch::new("upgrade");
+    if write_heif(&s.path("a.heic"), 64, 48, libheif_rs::CompressionFormat::Hevc).is_none() {
+        eprintln!("no HEIC encoder here; skipped");
+        return;
+    }
+    for replaced in [false, true] {
+        // Running from a file that's since been deleted, as after a package upgrade: the
+        // kernel then names this program ".../aliasview (deleted)".
+        let exe = s.path("aliasview");
+        std::fs::copy(BIN, &exe).unwrap();
+        let running = std::fs::File::open(&exe).unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        if replaced {
+            std::fs::copy(BIN, &exe).unwrap();
+        }
+        let via = format!("/proc/{}/fd/{}", std::process::id(), running.as_raw_fd());
+        let out = Command::new(&via).arg("--headless-decode").arg(s.path("a.heic")).output().unwrap();
+        assert!(out.status.success(), "replaced={replaced}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = std::fs::remove_file(&exe);
+    }
+}
+
+#[test]
 fn exif_orientation_turns_the_picture() {
     let s = Scratch::new("orient");
     for o in 1..=8u16 {
