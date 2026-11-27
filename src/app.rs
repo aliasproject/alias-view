@@ -1066,6 +1066,33 @@ impl App {
     }
 }
 
+/// Whether holding a key repeats it: moving between pictures, zooming and panning do.
+/// Everything else acts once per press, Delete and the Ctrl keys above all, and the
+/// toggles, which would flicker.
+pub fn key_repeats(sym: u32, mods: Mods) -> bool {
+    if mods.ctrl || mods.alt || mods.logo {
+        return false;
+    }
+    matches!(
+        sym,
+        k::KEY_Right
+            | k::KEY_Left
+            | k::KEY_Up
+            | k::KEY_Down
+            | k::KEY_Page_Down
+            | k::KEY_Page_Up
+            | k::KEY_KP_Page_Down
+            | k::KEY_KP_Page_Up
+            | k::KEY_n
+            | k::KEY_p
+            | k::KEY_plus
+            | k::KEY_equal
+            | k::KEY_KP_Add
+            | k::KEY_minus
+            | k::KEY_KP_Subtract
+    )
+}
+
 pub fn human_bytes(b: u64) -> String {
     let units = ["bytes", "KB", "MB", "GB", "TB"];
     let mut v = b as f64;
@@ -1117,6 +1144,21 @@ mod tests {
         // Still zoomed in, so it isn't asked for again over and over.
         a.ask_current();
         assert!(a.pictures[&path].zoom_asked && a.pictures[&path].zoom.is_none());
+    }
+
+    #[test]
+    fn only_moving_zooming_and_panning_repeat() {
+        let none = Mods::default();
+        let ctrl = Mods { ctrl: true, ..Default::default() };
+        for sym in [k::KEY_Right, k::KEY_Left, k::KEY_Up, k::KEY_Down, k::KEY_Page_Down, k::KEY_n, k::KEY_plus, k::KEY_minus, k::KEY_KP_Add] {
+            assert!(key_repeats(sym, none), "{sym:#x}");
+        }
+        for sym in [k::KEY_Delete, k::KEY_KP_Delete, k::KEY_g, k::KEY_i, k::KEY_space, k::KEY_question, k::KEY_Escape, k::KEY_q, k::KEY_Return, k::KEY_0, k::KEY_1] {
+            assert!(!key_repeats(sym, none), "{sym:#x}");
+        }
+        for sym in [k::KEY_z, k::KEY_c, k::KEY_Right] {
+            assert!(!key_repeats(sym, ctrl), "Ctrl {sym:#x}");
+        }
     }
 
     #[test]

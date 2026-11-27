@@ -776,7 +776,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 match st {
                     wl_keyboard::KeyState::Pressed => {
                         s.key_event(key);
-                        let repeats = s.xkb_state.as_ref().is_some_and(|x| x.get_keymap().key_repeats(xkb::Keycode::new(key + 8)));
+                        // Only keys that move, zoom or pan repeat: holding Delete must
+                        // trash one picture, not one after another.
+                        let mods = s.mods();
+                        let repeats = s.xkb_state.as_ref().is_some_and(|x| {
+                            let kc = xkb::Keycode::new(key + 8);
+                            x.get_keymap().key_repeats(kc) && crate::app::key_repeats(x.key_get_one_sym(kc).raw(), mods)
+                        });
                         if repeats {
                             s.repeat_key = Some(key);
                             s.arm_repeat(true);
