@@ -1,7 +1,14 @@
 //! What Ctrl+C puts on the clipboard: the picture as PNG, made at full size only when
 //! another program pastes it, and the file's own bytes for formats others take as is.
+//!
+//! Both are read from the file opened at copy time, not from its path at paste time:
+//! Delete moves the file into the Trash and a rename moves it elsewhere, and either
+//! keeps the inode the open file points at, so a later paste still has the picture.
 
-use std::path::Path;
+use std::fs::File;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
 
 use crate::decode::{self, Format, Want};
 use crate::pixels;
@@ -22,10 +29,42 @@ pub fn mime_of(f: Format) -> Option<&'static str> {
     })
 }
 
-/// The picture at full size as a PNG file's bytes.
-pub fn png_of(path: &Path, threads: usize) -> Option<Vec<u8>> {
-    let d = decode::decode(path, Want::Full, threads).ok()?;
-    encode_png(&d.pixels)
+/// A copied picture: its file, held open until the clipboard lets it go.
+pub struct Copied {
+    file: File,
+    /// Its name when copied, which tells an SVG by its extension.
+    name: String,
+    path: PathBuf,
+}
+
+impl Copied {
+    pub fn open(path: &Path) -> std::io::Result<Copied> {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(Copied { file: File::open(path)?, name, path: path.to_path_buf() })
+    }
+
+    /// The file's bytes, read by position so the open file's offset doesn't matter.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.file.metadata().map_or(0, |m| m.len() as usize));
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            match self.file.read_at(&mut buf, out.len() as u64) {
+                Ok(0) => return Some(out),
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// The picture at full size as a PNG file's bytes. Decoded through `/proc`'s link to
+    /// the open file, which also works from the HEIC helper's process.
+    pub fn png(&self, threads: usize) -> Option<Vec<u8>> {
+        let link = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), self.file.as_raw_fd()));
+        let path = if link.exists() { link } else { self.path.clone() };
+        let d = decode::decode_named(&path, &self.name, Want::Full, threads).ok()?;
+        encode_png(&d.pixels)
+    }
 }
 
 pub fn encode_png(p: &pixels::Pixels) -> Option<Vec<u8>> {
@@ -46,6 +85,27 @@ pub fn encode_png(p: &pixels::Pixels) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paste_after_delete_or_rename_still_has_the_picture() {
+        let dir = std::env::temp_dir().join(format!("aliasview-clip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Trash")).unwrap();
+        // An SVG whose tag is past the bytes sniffed, so only its name says what it is.
+        let svg = format!("<?xml version=\"1.0\"?>\n<!-- {} -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"20\"><rect width=\"30\" height=\"20\" fill=\"red\"/></svg>\n", "x".repeat(80));
+        let path = dir.join("drawing.svg");
+        std::fs::write(&path, &svg).unwrap();
+        let c = Copied::open(&path).unwrap();
+        // Delete moves it into the Trash; then it's gone from there too.
+        std::fs::rename(&path, dir.join("Trash/drawing.svg")).unwrap();
+        assert_eq!(c.bytes().unwrap(), svg.as_bytes());
+        std::fs::remove_file(dir.join("Trash/drawing.svg")).unwrap();
+        let png = c.png(2).expect("a PNG after the file has gone");
+        let r = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        assert_eq!((r.info().width, r.info().height), (30, 20));
+        assert_eq!(c.bytes().unwrap(), svg.as_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_copied_picture_reads_back_the_same() {

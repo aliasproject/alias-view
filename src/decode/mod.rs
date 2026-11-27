@@ -124,12 +124,22 @@ pub fn decode(path: &Path, want: Want, threads: usize) -> Result<Decoded, String
 /// Decodes `path`. Once the headers are read, `want` is told what they said and gives
 /// the size to decode at: the window opens meanwhile, and its size comes from them.
 pub fn decode_with(path: &Path, threads: usize, want: impl FnOnce(&Info) -> Want) -> Result<Decoded, String> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    decode_as(path, &name, threads, want)
+}
+
+/// Decodes `path` as a file called `name`, which tells an SVG by its extension: for a
+/// path that doesn't carry the name, like `/proc`'s link to an open file.
+pub fn decode_named(path: &Path, name: &str, want: Want, threads: usize) -> Result<Decoded, String> {
+    decode_as(path, name, threads, |_| want)
+}
+
+fn decode_as(path: &Path, name: &str, threads: usize, want: impl FnOnce(&Info) -> Want) -> Result<Decoded, String> {
     let mut file = File::open(path).map_err(|e| describe(&e))?;
     let bytes = file.metadata().map_err(|e| describe(&e))?.len();
     let mut head = [0u8; 64];
     let n = read_up_to(&mut file, &mut head).map_err(|e| describe(&e))?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let format = Format::sniff(&head[..n], &name).ok_or("not a picture aliasview knows")?;
+    let format = Format::sniff(&head[..n], name).ok_or("not a picture aliasview knows")?;
     drop(file);
     let mut info = Info { format: Some(format), bytes, ..Default::default() };
     let mut d = match format {

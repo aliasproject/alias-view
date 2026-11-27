@@ -778,10 +778,19 @@ impl App {
 
     fn copy(&mut self, wl: &mut Wl) {
         let Some(path) = self.path().map(|p| p.to_path_buf()) else { return };
+        let name = Self::name_of(&path);
+        // Opened now, so pasting after Delete or a rename still finds it.
+        let copied = match crate::clip::Copied::open(&path) {
+            Ok(c) => Arc::new(c),
+            Err(e) => {
+                self.toast(format!("Can't copy {name}: {}", crate::decode::describe(&e)));
+                return;
+            }
+        };
         let png: Arc<OnceLock<Option<Arc<Vec<u8>>>>> = Arc::new(OnceLock::new());
         let threads = self.threads;
-        let p2 = path.clone();
-        let make_png: Producer = Arc::new(move || png.get_or_init(|| crate::clip::png_of(&p2, threads).map(Arc::new)).clone());
+        let c2 = copied.clone();
+        let make_png: Producer = Arc::new(move || png.get_or_init(|| c2.png(threads).map(Arc::new)).clone());
         // Past the size limit there's no full-size copy to make a PNG of: only the file goes.
         let whole = self.img().map_or(Ok(()), |(w, h)| crate::pixels::check_size(w, h));
         let mut mimes: Vec<(String, Producer)> = Vec::new();
@@ -791,10 +800,9 @@ impl App {
         // The file as it is, too, when it's a type other programs commonly take.
         let format = self.current().and_then(|p| p.info.as_ref()).and_then(|i| i.format);
         if let Some(mime) = format.and_then(crate::clip::mime_of).filter(|m| *m != "image/png" || whole.is_err()) {
-            let p3 = path.clone();
-            mimes.push((mime.to_string(), Arc::new(move || std::fs::read(&p3).ok().map(Arc::new))));
+            let c3 = copied.clone();
+            mimes.push((mime.to_string(), Arc::new(move || c3.bytes().map(Arc::new))));
         }
-        let name = Self::name_of(&path);
         if let (true, Err(why)) = (mimes.is_empty(), &whole) {
             self.toast(format!("Can't copy {name}: {why}"));
         } else if wl.set_clipboard(Offer { mimes }) {
