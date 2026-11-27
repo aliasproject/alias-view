@@ -18,6 +18,9 @@ resvg = { version = "0.50.0", default-features = false, features = ["text", "sys
 libheif-rs = { version = "3.0.0", default-features = false, features = ["v1_23"] }
 accesskit = "0.25.2"
 accesskit_unix = "0.24.1"
+# Not used directly: pinned for zbus, under accesskit_unix. In 1.7.0 the pool's last idle
+# thread never exits and wakes twice a second for good, which breaks "no timers when idle".
+blocking = "=1.6.2"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 xkbcommon = { version = "0.9.0", default-features = false }

@@ -111,6 +111,15 @@ pub fn tree(s: &Snapshot) -> TreeUpdate {
     TreeUpdate { nodes, tree: Some(TreeInfo::new(ROOT)), tree_id: TreeId::ROOT, focus }
 }
 
+/// Whether there's a D-Bus session bus to find a screen reader on: an address in the
+/// environment, or the usual socket in the runtime folder.
+pub fn session_bus_exists() -> bool {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|a| !a.is_empty()) {
+        return true;
+    }
+    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("bus").exists())
+}
+
 struct Activation(Arc<Mutex<Option<TreeUpdate>>>);
 
 impl ActivationHandler for Activation {

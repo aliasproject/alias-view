@@ -390,8 +390,11 @@ impl App {
         }
     }
 
-    pub fn next_deadline(&self) -> Option<Instant> {
-        [self.toast.as_ref().map(|(_, t)| *t), self.anim_due.filter(|_| self.playing)].into_iter().flatten().min()
+    /// When the loop must wake next, if ever. `shown` is false while the compositor
+    /// hasn't shown the last frame, as when the window is hidden: an animation waits for
+    /// that instead of decoding frames nobody sees.
+    pub fn next_deadline(&self, shown: bool) -> Option<Instant> {
+        [self.toast.as_ref().map(|(_, t)| *t), self.anim_due.filter(|_| self.playing && shown)].into_iter().flatten().min()
     }
 
     fn ensure_text(&mut self) -> Option<&mut Text> {

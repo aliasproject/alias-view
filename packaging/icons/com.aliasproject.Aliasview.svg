@@ -1,0 +1,7 @@
+<!-- A placeholder until the real icon is drawn: a framed landscape. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="aliasview">
+  <rect x="32" y="32" width="448" height="448" rx="104" fill="#111619"/>
+  <rect x="112" y="136" width="288" height="240" rx="24" fill="none" stroke="#F6F3EA" stroke-width="24"/>
+  <circle cx="320" cy="208" r="28" fill="#F6F3EA"/>
+  <path d="M136 352 L224 256 L288 320 L320 292 L376 352 Z" fill="#F6F3EA"/>
+</svg>

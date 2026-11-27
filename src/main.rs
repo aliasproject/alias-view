@@ -244,7 +244,9 @@ fn run(o: Opening) -> i32 {
         }
         let now = Instant::now();
         app.expire(now);
-        app.animate(now);
+        if wl.can_paint() {
+            app.animate(now);
+        }
         if app.quit {
             return 0;
         }
@@ -286,7 +288,11 @@ fn run(o: Opening) -> i32 {
                     folder = Some(rx);
                 }
                 mark(stamp, "first frame sent");
-                a11y = Some(a11y::A11y::start(app.snapshot_tree(), app.focused));
+                // With no session bus there's no screen reader to talk to, and AccessKit's
+                // helper threads would only wake now and then to find that out.
+                if a11y::session_bus_exists() {
+                    a11y = Some(a11y::A11y::start(app.snapshot_tree(), app.focused));
+                }
                 app.a11y_dirty = false;
                 mark(stamp, "accessibility started");
             }
@@ -309,7 +315,7 @@ fn run(o: Opening) -> i32 {
         let Some(guard) = wl.queue.prepare_read() else { continue };
         let first_deadline = if waiting_for_first { configured_at.map(|t| t + FIRST_FRAME_WAIT) } else { None };
         // With nothing due this waits forever: an idle viewer has no timers.
-        let deadline = [app.next_deadline(), first_deadline].into_iter().flatten().min();
+        let deadline = [app.next_deadline(wl.can_paint() || !wl.state.configured), first_deadline].into_iter().flatten().min();
         let timeout = deadline.map(|t| {
             let d = t.saturating_duration_since(Instant::now());
             Timespec { tv_sec: d.as_secs() as _, tv_nsec: d.subsec_nanos() as _ }
