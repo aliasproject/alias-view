@@ -5,7 +5,7 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::time::Duration;
 
 use super::{Decoded, Info, Want, describe, set_size, stored_box};
@@ -23,10 +23,28 @@ pub struct Player {
     rx: Receiver<Frame>,
 }
 
+/// What the frame thread has for the player now.
+pub enum Next {
+    Frame(Frame),
+    /// Still decoding; its arrival wakes the main loop.
+    NotYet,
+    /// The thread has stopped: the last loop played, or the file went bad.
+    Ended,
+}
+
 impl Player {
     /// The next frame, if the thread has it ready.
-    pub fn next(&self) -> Option<Frame> {
-        self.rx.try_recv().ok()
+    pub fn next(&self) -> Next {
+        match self.rx.try_recv() {
+            Ok(f) => Next::Frame(f),
+            Err(TryRecvError::Empty) => Next::NotYet,
+            Err(TryRecvError::Disconnected) => Next::Ended,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_channel(rx: Receiver<Frame>, first_delay: Duration) -> Player {
+        Player { first_delay, rx }
     }
 }
 

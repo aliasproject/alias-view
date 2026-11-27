@@ -11,7 +11,7 @@ use xkbcommon::xkb::keysyms as k;
 
 use crate::a11y::{self, Snapshot};
 use crate::canvas::{Canvas, Rect};
-use crate::decode::anim::Player;
+use crate::decode::anim::{Next, Player};
 use crate::decode::{Info, Want};
 use crate::loader::{Done, Job, Kind, Loader};
 use crate::pixels::Pixels;
@@ -71,6 +71,8 @@ pub struct App {
     drag: Option<(f64, f64)>,
     pub playing: bool,
     pub anim_due: Option<Instant>,
+    /// The frame due isn't decoded yet: no deadline until its arrival wakes the loop.
+    anim_waiting: bool,
     trashed: Vec<(Trashed, usize)>,
     pub quit: bool,
     pub loader: Loader,
@@ -113,6 +115,7 @@ impl App {
             drag: None,
             playing: true,
             anim_due: None,
+            anim_waiting: false,
             trashed: Vec::new(),
             quit: false,
             loader,
@@ -269,6 +272,7 @@ impl App {
 
     fn start_animation(&mut self) {
         self.anim_due = self.current().and_then(|p| p.anim.as_ref()).filter(|_| self.playing).map(|a| Instant::now() + a.first_delay);
+        self.anim_waiting = false;
     }
 
     /// The list of the folder arrived: put it in, keeping the current picture current.
@@ -363,12 +367,26 @@ impl App {
         }
         let Some(path) = self.path().map(|p| p.to_path_buf()) else { return };
         let Some(e) = self.pictures.get_mut(&path) else { return };
-        let Some(frame) = e.anim.as_ref().and_then(|a| a.next()) else {
-            // Not decoded yet; its arrival wakes the loop and this runs again.
-            return;
+        let Some(next) = e.anim.as_ref().map(|a| a.next()) else { return };
+        let frame = match next {
+            Next::Frame(f) => f,
+            Next::NotYet => {
+                // Its arrival wakes the loop and this runs again; meanwhile no deadline,
+                // or the loop would spin on one already past.
+                self.anim_waiting = true;
+                return;
+            }
+            Next::Ended => {
+                // The last frame stays up, and the timer stops for good.
+                e.anim = None;
+                self.anim_due = None;
+                self.anim_waiting = false;
+                return;
+            }
         };
         e.screen = Some(frame.pixels);
         self.anim_due = Some(now + frame.delay);
+        self.anim_waiting = false;
         self.damage_picture();
     }
 
@@ -407,7 +425,7 @@ impl App {
     /// hasn't shown the last frame, as when the window is hidden: an animation waits for
     /// that instead of decoding frames nobody sees.
     pub fn next_deadline(&self, shown: bool) -> Option<Instant> {
-        [self.toast.as_ref().map(|(_, t)| *t), self.anim_due.filter(|_| self.playing && shown)].into_iter().flatten().min()
+        [self.toast.as_ref().map(|(_, t)| *t), self.anim_due.filter(|_| self.playing && shown && !self.anim_waiting)].into_iter().flatten().min()
     }
 
     fn ensure_text(&mut self) -> Option<&mut Text> {
@@ -653,6 +671,7 @@ impl App {
         }
         self.playing = !self.playing;
         self.anim_due = if self.playing { Some(Instant::now()) } else { None };
+        self.anim_waiting = false;
         self.toast(if self.playing { "Playing" } else { "Paused" });
     }
 
@@ -1144,6 +1163,31 @@ mod tests {
         // Still zoomed in, so it isn't asked for again over and over.
         a.ask_current();
         assert!(a.pictures[&path].zoom_asked && a.pictures[&path].zoom.is_none());
+    }
+
+    #[test]
+    fn an_animation_waiting_for_a_frame_or_ended_sets_no_deadline() {
+        let mut a = app(&["/nowhere/moving.gif"]);
+        let path = PathBuf::from("/nowhere/moving.gif");
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let e = a.pictures.entry(path.clone()).or_default();
+        e.info = Some(Info { width: 10, height: 10, animated: true, ..Default::default() });
+        e.screen = Some(Pixels::new(10, 10, true).unwrap());
+        e.anim = Some(Player::from_channel(rx, Duration::from_millis(10)));
+        let t0 = Instant::now();
+        a.anim_due = Some(t0);
+        // Due, but the frame isn't decoded: a deadline in the past would spin the loop.
+        a.animate(t0);
+        assert_eq!(a.next_deadline(true), None);
+        tx.send(crate::decode::anim::Frame { pixels: Pixels::new(10, 10, true).unwrap(), delay: Duration::from_millis(50) }).unwrap();
+        a.animate(t0);
+        assert_eq!(a.next_deadline(true), Some(t0 + Duration::from_millis(50)));
+        // The frame thread has finished: the timer stops instead of firing forever.
+        drop(tx);
+        let later = t0 + Duration::from_millis(60);
+        a.animate(later);
+        assert_eq!(a.next_deadline(true), None);
+        assert!(a.pictures[&path].anim.is_none() && a.pictures[&path].screen.is_some());
     }
 
     #[test]
