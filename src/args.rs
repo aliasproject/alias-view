@@ -1,7 +1,7 @@
 //! What to open, from the command line, and the folder listing that goes with it.
 
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use crate::decode::is_picture_name;
@@ -110,10 +110,40 @@ fn parse_size(v: &str) -> Option<(u32, u32)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
-/// Makes a path absolute without touching the disk, the way a shell user means it.
+/// Makes a path absolute without touching the disk, the way a shell user means it. A
+/// `file://` URI, as file managers pass, becomes its path.
 pub fn absolute(cwd: &Path, p: &Path) -> PathBuf {
-    let p = p.to_str().and_then(|s| s.strip_prefix("file://")).map(PathBuf::from).unwrap_or_else(|| p.to_path_buf());
+    let p = file_uri_path(p.as_os_str().as_bytes()).unwrap_or_else(|| p.to_path_buf());
     if p.is_absolute() { p } else { cwd.join(p) }
+}
+
+/// The path in a `file://` URI on this machine (`file:///x` or `file://localhost/x`),
+/// with its percent escapes decoded byte by byte, so names that aren't UTF-8 survive. A
+/// URI naming another host isn't a file here: it stays as given, and isn't found.
+fn file_uri_path(uri: &[u8]) -> Option<PathBuf> {
+    let rest = uri.strip_prefix(b"file://")?;
+    let rest = match rest.get(..9) {
+        Some(host) if host.eq_ignore_ascii_case(b"localhost") && rest.get(9) == Some(&b'/') => &rest[9..],
+        _ => rest,
+    };
+    if !rest.starts_with(b"/") {
+        return None;
+    }
+    let hex = |b: u8| (b as char).to_digit(16).map(|v| v as u8);
+    let mut out = Vec::with_capacity(rest.len());
+    let mut i = 0;
+    while i < rest.len() {
+        if rest[i] == b'%'
+            && let (Some(hi), Some(lo)) = (rest.get(i + 1).copied().and_then(hex), rest.get(i + 2).copied().and_then(hex))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(rest[i]);
+        i += 1;
+    }
+    Some(PathBuf::from(OsString::from_vec(out)))
 }
 
 /// The pictures in a folder, in Gannet's natural order. Hidden files stay hidden, as in
@@ -237,5 +267,14 @@ mod tests {
     fn file_uris_are_paths_too() {
         assert_eq!(absolute(Path::new("/w"), Path::new("file:///p/q.jpg")), PathBuf::from("/p/q.jpg"));
         assert_eq!(absolute(Path::new("/w"), Path::new("q.jpg")), PathBuf::from("/w/q.jpg"));
+        assert_eq!(absolute(Path::new("/w"), Path::new("file:///p/my%20photo%20%231.jpg")), PathBuf::from("/p/my photo #1.jpg"));
+        assert_eq!(absolute(Path::new("/w"), Path::new("file:///p/caf%C3%A9.jpg")), PathBuf::from("/p/café.jpg"));
+        assert_eq!(absolute(Path::new("/w"), Path::new("file://localhost/p/q.jpg")), PathBuf::from("/p/q.jpg"));
+        assert_eq!(absolute(Path::new("/w"), Path::new("file://LOCALHOST/p/q.jpg")), PathBuf::from("/p/q.jpg"));
+        // Bytes that aren't UTF-8, and a stray % that isn't an escape.
+        assert_eq!(absolute(Path::new("/w"), Path::new("file:///p/%FF%zz.jpg")).as_os_str().as_bytes(), b"/p/\xff%zz.jpg");
+        // Another machine's file isn't one here.
+        assert!(!absolute(Path::new("/w"), Path::new("file://nas/p/q.jpg")).starts_with("/p"));
+        assert!(!absolute(Path::new("/w"), Path::new("file://localhostile/p/q.jpg")).starts_with("ile"));
     }
 }
