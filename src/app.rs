@@ -962,18 +962,21 @@ impl App {
         let info = self.show_info.then(|| self.info_rows());
         let help: Option<Vec<(String, String)>> = self.show_help.then(|| ui::KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
         let toast = self.toast.as_ref().map(|(m, _)| m.clone());
+        let grid = self.grid.is_some();
         let Some(t) = self.text.as_mut() else { return };
         let mut c = Canvas::new(&mut self.frame, w, h);
         c.set_clip(damage);
         let mut rects = Vec::new();
         if let Some(rows) = info {
-            rects.push(ui::draw_rows(&mut c, t, &colors, scale, "Picture info", &rows, Anchor::TopRight));
+            rects.push(ui::draw_rows(&mut c, t, &colors, scale, "Picture info", &rows, Anchor::TopRight).0);
         }
         if let Some(rows) = help {
-            rects.push(ui::draw_rows(&mut c, t, &colors, scale, "Keys", &rows, Anchor::Centre));
+            rects.push(ui::draw_rows(&mut c, t, &colors, scale, "Keys", &rows, Anchor::Centre).0);
         }
         if let Some(msg) = toast {
-            rects.push(ui::draw_toast(&mut c, t, &colors, scale, &msg));
+            // Above the grid's caption bar when the grid is open.
+            let above = if grid { GridLayout::new(w, h, scale).view_h } else { h };
+            rects.push(ui::draw_toast(&mut c, t, &colors, scale, &msg, above));
         }
         self.overlay_rects = rects;
     }

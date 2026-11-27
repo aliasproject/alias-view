@@ -8,22 +8,19 @@ use crate::theme::Colors;
 
 /// The key list, as `?` shows it and a screen reader reads it.
 pub const KEYS: &[(&str, &str)] = &[
-    ("Right, Page Down, n", "Next picture"),
-    ("Left, Page Up, p", "Previous picture"),
+    ("Right, PgDn, n", "Next picture"),
+    ("Left, PgUp, p", "Previous picture"),
     ("Home, End", "First, last picture"),
-    ("+, -, wheel, pinch", "Zoom in, out"),
-    ("0", "Fit to the window"),
-    ("1", "Actual size"),
-    ("Arrows, drag", "Move around when zoomed"),
-    ("Space", "Pause or play animation"),
-    ("g", "Folder grid, Enter opens"),
+    ("+, -, wheel", "Zoom in, out"),
+    ("0, 1", "Fit, actual size"),
+    ("Arrows, drag", "Move when zoomed"),
+    ("Space", "Pause animation"),
+    ("g, Enter", "Grid, open from it"),
     ("i", "Picture info"),
     ("Ctrl+C", "Copy the picture"),
-    ("Delete", "Move to the Trash"),
-    ("Ctrl+Z", "Put back from the Trash"),
-    ("?", "Show or hide these keys"),
-    ("Esc", "Close, leave zoom or grid, quit"),
-    ("q", "Quit"),
+    ("Delete, Ctrl+Z", "Trash, put back"),
+    ("?", "These keys"),
+    ("Esc, q", "Back out, quit"),
 ];
 
 /// Sizes in logical pixels.
@@ -42,7 +39,7 @@ pub fn px(v: f64, scale: f64) -> i32 {
 }
 
 pub fn line_height(text: &Text) -> i32 {
-    (text.line_height() * 1.55).ceil() as i32
+    (text.line_height() * 1.3).ceil() as i32
 }
 
 /// How a panel of rows is arranged: label and value side by side or stacked, in one
@@ -75,8 +72,8 @@ fn arrange(n: i32, key_w: i32, val_w: i32, title_w: i32, lh: i32, pad: i32, gap:
 }
 
 /// Draws a panel of label/value rows, sized to its text and kept inside the window.
-/// Returns where it went.
-pub fn draw_rows(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, title: &str, rows: &[(String, String)], anchor: Anchor) -> Rect {
+/// Returns where it went, and whether every row fitted.
+pub fn draw_rows(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, title: &str, rows: &[(String, String)], anchor: Anchor) -> (Rect, bool) {
     let lh = line_height(text);
     let pad = px(PAD, scale);
     let margin = px(MARGIN, scale);
@@ -96,13 +93,15 @@ pub fn draw_rows(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, t
     let base = |line: i32| r.y + pad + lh * line + mid;
     text.draw_fitted(c, title, (r.x + pad) as f32, base(0), (a.w - pad * 2) as f32, colors.foreground);
     let per_col = (rows.len() as i32 + a.cols - 1) / a.cols;
+    let mut all = true;
     let col_w = (a.w - pad * 2 - gap * 2 * (a.cols - 1)) / a.cols;
     for (i, (k, v)) in rows.iter().enumerate() {
         let (col, row) = (i as i32 / per_col, i as i32 % per_col);
         let x0 = r.x + pad + col * (col_w + gap * 2);
         if a.stacked {
             let y = base(1 + row * 2);
-            if y + lh / 2 > r.bottom() {
+            if base(2 + row * 2) + lh / 2 > r.bottom() {
+                all = false;
                 continue;
             }
             text.draw_fitted(c, k, x0 as f32, y, col_w as f32, colors.muted);
@@ -110,6 +109,7 @@ pub fn draw_rows(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, t
         } else {
             let y = base(1 + row);
             if y + lh / 2 > r.bottom() {
+                all = false;
                 continue;
             }
             let kw = key_w.min(col_w / 2);
@@ -118,7 +118,7 @@ pub fn draw_rows(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, t
             text.draw_fitted(c, v, vx as f32, y, (x0 + col_w - vx).max(0) as f32, colors.foreground);
         }
     }
-    r
+    (r, all)
 }
 
 /// A rounded panel with a one-pixel border that follows the corners.
@@ -135,8 +135,8 @@ pub enum Anchor {
 }
 
 /// A one-line message along the bottom.
-pub fn draw_toast(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, msg: &str) -> Rect {
-    let r = toast_rect(c.w, c.h, text, scale, msg);
+pub fn draw_toast(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, msg: &str, above: i32) -> Rect {
+    let r = toast_rect(c.w, above, text, scale, msg);
     panel(c, r, colors, scale);
     let pad = px(PAD, scale);
     let y = r.y + ((r.h as f32 + text.ascent - text.descent) / 2.0) as i32;
@@ -284,14 +284,21 @@ mod tests {
     }
 
     #[test]
-    fn overlays_fit_a_small_window_at_double_scale() {
-        // At 200%, the smallest window is still 480x360 logical.
-        let mut px_buf = vec![0u32; 960 * 720];
-        let mut c = Canvas::new(&mut px_buf, 960, 720);
-        let mut text = Text::new(28.0, false);
-        let colors = crate::theme::builtin(true);
-        let rows: Vec<(String, String)> = KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let r = draw_rows(&mut c, &mut text, &colors, 2.0, "Keys", &rows, Anchor::Centre);
-        assert!(r.x >= 0 && r.y >= 0 && r.right() <= 960 && r.bottom() <= 720, "{r:?}");
+    fn the_key_list_fits_the_smallest_window_at_double_scale() {
+        // The smallest window is 560x420 logical, so 1120x840 pixels at 200%. With the
+        // system's own font, as the app uses; without one there's nothing to measure.
+        let Some((path, index)) = crate::text::fc_match(crate::text::UI_FONT) else { return };
+        for scale in [1.0, 1.25, 2.0] {
+            let (w, h) = (px(560.0, scale), px(420.0, scale));
+            let mut px_buf = vec![0u32; (w * h) as usize];
+            let mut c = Canvas::new(&mut px_buf, w, h);
+            let mut text = Text::new(crate::text::UI_PX * scale as f32, false);
+            assert!(text.add_font(&path, index));
+            let colors = crate::theme::builtin(true);
+            let rows: Vec<(String, String)> = KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let (r, all) = draw_rows(&mut c, &mut text, &colors, scale, "Keys", &rows, Anchor::Centre);
+            assert!(r.x >= 0 && r.y >= 0 && r.right() <= w && r.bottom() <= h, "{r:?}");
+            assert!(all, "at {scale}x some keys were cut off");
+        }
     }
 }

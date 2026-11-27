@@ -102,6 +102,7 @@ pub fn tree(s: &Snapshot) -> TreeUpdate {
     let mut status = Node::new(Role::Status);
     status.set_live(Live::Polite);
     if let Some(text) = s.status {
+        status.set_label(text.to_string());
         status.set_value(text.to_string());
     }
     nodes.push((STATUS, status));
