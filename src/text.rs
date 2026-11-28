@@ -397,9 +397,9 @@ fn parse_fc_match(text: &str) -> Option<(PathBuf, u32)> {
 
 /// The interface's font: the desktop's monospace font, which aliasOS's font menu
 /// (`aliasos-font-set`) sets, the same one Gannet, the terminal and the bar use.
-pub const UI_FONT: &str = "monospace";
+pub const UI_FONT: &str = crate::tokens::FONT_UI;
 /// Its size, in pixels at scale 1.
-pub const UI_PX: f32 = 14.0;
+pub const UI_PX: f32 = crate::tokens::type_scale::ui::BODY;
 /// Whether its letters are hinted onto whole pixels. Not, as fontconfig's usual slight hinting
 /// and Qt don't: letters keep their true shapes and spacing, which reads smoother.
 pub const UI_HINTED: bool = false;

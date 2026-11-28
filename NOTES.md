@@ -41,5 +41,4 @@
 10. **Touchpad scrolling pans when zoomed:** kept.
 11. **Smallest window of 560x420:** kept.
 12. **HEIC orientation follows HEIF, not EXIF:** kept.
-13. **A design token file:** yes, under ALI-2315.
 14. **`.svgz`:** opens, with its text.

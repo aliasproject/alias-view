@@ -431,6 +431,46 @@ mod tests {
         }
     }
 
+    /// design/tokens.json lists each theme's colours so its contrast check (design/build
+    /// --check, in CI) covers every theme aliasOS ships. They must be what this module
+    /// really derives, or the check would pass on colours nobody sees.
+    #[test]
+    fn the_token_file_holds_the_colours_each_theme_derives() {
+        use crate::tokens::{self, shipped_themes as shipped};
+        macro_rules! colors {
+            ($m:ident, $dark:expr) => {
+                Colors {
+                    dark: $dark,
+                    base: tokens::$m::BASE,
+                    panel: tokens::$m::PANEL,
+                    border: tokens::$m::BORDER,
+                    foreground: tokens::$m::FOREGROUND,
+                    muted: tokens::$m::MUTED,
+                    accent: tokens::$m::ACCENT,
+                    danger: tokens::$m::DANGER,
+                }
+            };
+        }
+        assert_eq!(builtin(false), colors!(light, false));
+        assert_eq!(builtin(true), colors!(dark, true));
+        let themes = [
+            (shipped::ALIASOS, colors!(aliasos, true)),
+            (shipped::ALIASOS_AMBER, colors!(aliasos_amber, true)),
+            (shipped::ALIASOS_AZURE, colors!(aliasos_azure, true)),
+            (shipped::ALIASOS_TEAL, colors!(aliasos_teal, true)),
+            (shipped::AYU_DARK, colors!(ayu_dark, true)),
+            (shipped::LAST_HORIZON, colors!(last_horizon, true)),
+            (shipped::MATTE_BLACK, colors!(matte_black, true)),
+            (shipped::OSAKA_JADE, colors!(osaka_jade, true)),
+            (shipped::RETRO_82, colors!(retro_82, true)),
+        ];
+        assert_eq!(themes.len(), shipped::ALL.len(), "every shipped theme needs its colours checked here");
+        for (row, want) in themes {
+            let toml = format!("background = \"{}\"\nforeground = \"{}\"\naccent = \"{}\"\ncolor1 = \"{}\"\n", row.background, row.foreground, row.accent, row.danger);
+            assert_eq!(parse_colors(&toml), Some(want), "{}: design/tokens.json differs from what the viewer derives", row.name);
+        }
+    }
+
     #[test]
     fn a_theme_with_weak_colours_is_pulled_up_to_aa() {
         let c = parse_colors("background = \"#777777\"\nforeground = \"#888888\"\naccent = \"#7a7a7a\"\n").unwrap();
