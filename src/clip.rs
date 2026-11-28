@@ -62,8 +62,15 @@ impl Copied {
     /// HEIC helper sees the extension. Once the file has moved or gone, decoded through
     /// `/proc`'s link to the open file, which also works from the HEIC helper's process.
     pub fn png(&self, threads: usize) -> Option<Vec<u8>> {
-        let path = if self.path_is_still_the_file() { self.path.clone() } else { PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), self.file.as_raw_fd())) };
-        let d = decode::decode_named(&path, &self.name, Want::Full, threads).ok()?;
+        let link = || PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), self.file.as_raw_fd()));
+        // If the file moves between the check and the decode, the decode fails on the
+        // path; the open file still has the picture.
+        let d = if self.path_is_still_the_file() {
+            decode::decode_named(&self.path, &self.name, Want::Full, threads).or_else(|_| decode::decode_named(&link(), &self.name, Want::Full, threads))
+        } else {
+            decode::decode_named(&link(), &self.name, Want::Full, threads)
+        }
+        .ok()?;
         encode_png(&d.pixels)
     }
 
