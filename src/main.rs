@@ -333,6 +333,11 @@ fn run(o: Opening) -> i32 {
                 // With no session bus there's no screen reader to talk to, and AccessKit's
                 // helper threads would only wake now and then to find that out.
                 theme_watch = theme_paths.take().filter(theme::Paths::on_aliasos).and_then(|p| theme::Watch::new(p).ok());
+                // Read once more now it's armed: a theme set while the window opened has
+                // no event left to say so.
+                if theme_watch.is_some() {
+                    theme_due = Some(Instant::now());
+                }
                 if a11y::session_bus_exists() {
                     a11y = Some(a11y::A11y::start(app.snapshot_tree(), app.focused));
                 }

@@ -58,7 +58,12 @@ pub fn trash(home: &Path, path: &Path) -> Result<Trashed, String> {
     // Even on the home Trash's disk a bind mount can refuse the move, so the disk's own
     // Trash comes next, as in Gannet.
     let top = top_of_disk(&abs, dev);
-    trash_to(home, &abs, same_disk, top.as_deref(), rustix::process::getuid().as_raw())
+    let mut t = trash_to(home, &abs, same_disk, top.as_deref(), rustix::process::getuid().as_raw())?;
+    // The viewer's list keeps paths as it was given them, so putting the file back adds
+    // the same path it removed. The folder was only made absolute for the move and
+    // `Path=`; the viewer never changes its working folder, so this still names the file.
+    t.original = path.to_path_buf();
+    Ok(t)
 }
 
 /// The work of `trash`, with the disk worked out, so tests can stand a folder in for one.
@@ -363,6 +368,22 @@ mod tests {
         assert_eq!(trash_name(OsStr::new("a.png"), 3), "a.3.png");
         let odd = OsStr::from_bytes(&[b'x'; 300]);
         assert_eq!(trash_name(odd, 1).len(), MAX_NAME);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_trashed_file_keeps_the_path_it_was_given() {
+        let d = scratch("given");
+        let real = d.join("real");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, d.join("link")).unwrap();
+        let given = d.join("link/a.jpg");
+        fs::write(&given, b"x").unwrap();
+        let t = trash(&d.join("Trash"), &given).unwrap();
+        assert_eq!(t.original, given, "undo must put back the path the list had");
+        assert!(fs::read_to_string(&t.info).unwrap().contains(&format!("Path={}\n", encode_path(&fs::canonicalize(&real).unwrap().join("a.jpg")))));
+        restore(&t).unwrap();
+        assert!(given.exists());
         let _ = fs::remove_dir_all(&d);
     }
 

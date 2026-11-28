@@ -416,11 +416,26 @@ fn decode_jxl(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
     Ok(still(p))
 }
 
+/// The most an .svgz may unpack to. A few kilobytes of gzip can hold gigabytes, and this
+/// runs for neighbours and grid thumbnails too, so the cap keeps one hostile file from
+/// taking the viewer's memory. Real SVGs are far smaller.
+const MAX_SVGZ: u64 = 64 << 20;
+
+fn unpack_svgz(data: &[u8]) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut out = Vec::with_capacity(data.len().saturating_mul(4).min(MAX_SVGZ as usize));
+    flate2::read::GzDecoder::new(data).take(MAX_SVGZ + 1).read_to_end(&mut out).map_err(|e| format!("broken SVG ({e})"))?;
+    if out.len() as u64 > MAX_SVGZ {
+        return Err(format!("it unpacks to more than Alias View's limit of {} MB for an .svgz", MAX_SVGZ >> 20));
+    }
+    Ok(out)
+}
+
 fn decode_svg(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want) -> Result<Decoded, String> {
     use resvg::{tiny_skia, usvg};
     let data = std::fs::read(path).map_err(|e| describe(&e))?;
     // An .svgz is unpacked first, so the check for text below reads the SVG itself.
-    let data = if data.starts_with(&[0x1f, 0x8b]) { usvg::decompress_svgz(&data).map_err(|e| format!("broken SVG ({e})"))? } else { data };
+    let data = if data.starts_with(&[0x1f, 0x8b]) { unpack_svgz(&data)? } else { data };
     let mut opt = usvg::Options { resources_dir: path.parent().map(|p| p.to_path_buf()), ..Default::default() };
     // Most SVGs have no text. For those that do, loading every font on the system takes
     // a quarter of a second, so only fontconfig's choice for each generic family loads.
@@ -580,6 +595,23 @@ mod tests {
         let dark = d.pixels.px.iter().filter(|&&p| (p >> 8) & 255 < 100).count();
         assert!(dark > 100, "{dark} dark pixels: the text wasn't drawn");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_svgz_that_unpacks_past_the_limit_is_refused() {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(b"<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>").unwrap();
+        let pad = vec![b' '; 1 << 20];
+        for _ in 0..(MAX_SVGZ >> 20) {
+            enc.write_all(&pad).unwrap();
+        }
+        enc.write_all(b"</svg>").unwrap();
+        let bomb = enc.finish().unwrap();
+        assert!(bomb.len() < 1 << 20, "{} bytes", bomb.len());
+        let e = unpack_svgz(&bomb).unwrap_err();
+        assert!(e.contains("limit"), "{e}");
+        assert!(unpack_svgz(&gzip(b"<svg/>")).unwrap() == b"<svg/>");
     }
 
     #[test]

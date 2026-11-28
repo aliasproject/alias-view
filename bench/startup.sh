@@ -47,7 +47,9 @@ printf 'background = "#F4F1EA"\nforeground = "#1F2328"\naccent = "#2F6FEB"\nmode
 rm -rf $T/theme && mv $T/next-theme $T/theme
 sleep 0.5; grim /w/theme-after.png
 kill $P; wait $P 2>/dev/null || true
-cmp -s /w/theme-before.png /w/theme-after.png && echo "theme swap: NOT recoloured" || echo "theme swap: recoloured"
+if [ ! -s /w/theme-before.png ] || [ ! -s /w/theme-after.png ]; then echo "theme swap: no screenshots, not checked"
+elif cmp -s /w/theme-before.png /w/theme-after.png; then echo "theme swap: NOT recoloured"
+else echo "theme swap: recoloured"; fi
 INNER
 PACKAGES="imv mpv" bench/sway.sh $W bash /w/run.sh
 echo "screenshots: $W/alias-view-jpeg.png $W/alias-view-heic.png"

@@ -672,13 +672,19 @@ impl App {
     /// a held key stops at the end, so holding Right doesn't go round and round.
     fn step(&mut self, by: isize, repeat: bool) {
         let n = self.files.len();
-        if n < 2 {
+        if n == 0 {
+            return;
+        }
+        if n == 1 {
+            self.toast("This is the only picture");
             return;
         }
         let next = self.cur as isize + by;
         if (0..n as isize).contains(&next) {
             self.go(next as usize);
-        } else if !repeat {
+        } else if repeat {
+            self.toast(if next < 0 { "This is the first picture" } else { "This is the last picture" });
+        } else {
             let (to, msg) = if next < 0 { (n - 1, "Back to the last picture") } else { (0, "Back to the first picture") };
             self.go(to);
             self.toast(msg);
@@ -851,10 +857,9 @@ impl App {
             mimes.push((mime.to_string(), Arc::new(move || c3.bytes().map(Arc::new))));
         }
         // And the file itself, last, for pasting into a file manager. Targets that want a
-        // picture take one of the picture types first.
-        if !mimes.is_empty()
-            && let Some(uris) = crate::clip::uri_list(&path).map(Arc::new)
-        {
+        // picture take one of the picture types first. Past the size limit in a type
+        // with no other offer, it's the only one.
+        if let Some(uris) = crate::clip::uri_list(&path).map(Arc::new) {
             mimes.push(("text/uri-list".into(), Arc::new(move || Some(uris.clone()))));
         }
         if let (true, Err(why)) = (mimes.is_empty(), &whole) {
@@ -1270,19 +1275,18 @@ mod tests {
         let mut a = app(&["/nowhere/a.jpg", "/nowhere/b.jpg", "/nowhere/c.jpg"]);
         let toast = |a: &App| a.toast.as_ref().map(|(t, _)| t.clone());
         a.step(-1, true);
-        assert_eq!((a.cur, toast(&a)), (0, None), "held Left stops at the first picture");
+        assert_eq!((a.cur, toast(&a).as_deref()), (0, Some("This is the first picture")), "held Left stops at the first picture");
         a.step(-1, false);
         assert_eq!((a.cur, toast(&a).as_deref()), (2, Some("Back to the last picture")));
-        a.toast = None;
         a.step(1, true);
-        assert_eq!((a.cur, toast(&a)), (2, None), "held Right stops at the last picture");
+        assert_eq!((a.cur, toast(&a).as_deref()), (2, Some("This is the last picture")), "held Right stops at the last picture");
         a.step(1, false);
         assert_eq!((a.cur, toast(&a).as_deref()), (0, Some("Back to the first picture")));
         // The last picture is the first one's neighbour, so going round doesn't wait.
         assert!(a.neighbours().contains(&2) && a.neighbours().contains(&1));
         let mut one = app(&["/nowhere/only.jpg"]);
         one.step(1, false);
-        assert_eq!((one.cur, toast(&one)), (0, None), "one picture has nowhere to go");
+        assert_eq!((one.cur, toast(&one).as_deref()), (0, Some("This is the only picture")), "one picture has nowhere to go");
     }
 
     #[test]
