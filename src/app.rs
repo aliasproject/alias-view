@@ -864,9 +864,13 @@ impl App {
         let format = self.current().and_then(|p| p.info.as_ref()).and_then(|i| i.format);
         if let Some(mime) = format.and_then(crate::clip::mime_of).filter(|m| *m != "image/png" || whole.is_err()) {
             if copied.is_gzip() {
-                // A gzipped SVG is unpacked now, once: offered as SVG only if that works.
-                if let Some(b) = copied.offered_bytes().map(Arc::new) {
-                    mimes.push((mime.to_string(), Arc::new(move || Some(b.clone()))));
+                // A gzipped SVG goes out unpacked, made on the clip thread at the first
+                // paste and kept for the next. Offered only once the picture has decoded,
+                // which took the same capped unpack, so it can be counted on to work.
+                if self.current().is_some_and(|p| p.screen.is_some()) {
+                    let c3 = copied.clone();
+                    let svg: Arc<OnceLock<Option<Arc<Vec<u8>>>>> = Arc::new(OnceLock::new());
+                    mimes.push((mime.to_string(), Arc::new(move || svg.get_or_init(|| c3.offered_bytes().map(Arc::new)).clone())));
                 }
             } else {
                 let c3 = copied.clone();

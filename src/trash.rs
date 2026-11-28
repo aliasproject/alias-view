@@ -181,9 +181,6 @@ fn move_into(place: &Place, abs: &Path) -> Result<Trashed, Failure> {
     Err(Failure::Place(io::Error::other("the Trash has too many files with that name")))
 }
 
-/// Puts a trashed file back where it was, unless something has taken its place. The
-/// kernel checks that as it renames (`RENAME_NOREPLACE`), so a file made there a moment
-/// before can't be overwritten.
 /// The path to show the restored file under: the one the list had while it still leads
 /// to where the file went back, or else the resolved one, so the entry can't name some
 /// other folder's file after a symlink in its path has changed.
@@ -192,10 +189,13 @@ pub fn restored_path(t: &Trashed) -> PathBuf {
     if same { t.original.clone() } else { t.back_to.clone() }
 }
 
+/// Puts a trashed file back where it was, unless something has taken its place. The
+/// kernel checks that as it renames (`RENAME_NOREPLACE`), so a file made there a moment
+/// before can't be overwritten.
 pub fn restore(t: &Trashed) -> Result<(), String> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     use rustix::io::Errno;
-    let taken = || format!("{} is back already", t.original.display());
+    let taken = || format!("{} is back already", restored_path(t).display());
     match renameat_with(CWD, &t.file, CWD, &t.back_to, RenameFlags::NOREPLACE) {
         Ok(()) => {}
         Err(Errno::EXIST) => return Err(taken()),

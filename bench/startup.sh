@@ -21,6 +21,7 @@ set -e
 [ "${SKIP_STARTUP:-}" ] || python3 /w/startup.py ${RUNS:-3} /w/folder-run file:jpeg-3=/w/folder/photo-2.jpg "alias-view=/w/alias-view {}"
 for k in jpeg heic; do
     f=/w/$k/photo.jpg; [ $k = heic ] && f=/w/heic/photo.heic
+    rm -f /w/alias-view-$k.png
     /w/alias-view $f 2>/w/alias-view-$k.err & P=$!
     sleep 1; grim /w/alias-view-$k.png || echo "screenshot failed" >> /w/alias-view-$k.err
     kill $P 2>/dev/null || echo "alias-view had already exited" >> /w/alias-view-$k.err
