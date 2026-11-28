@@ -787,14 +787,19 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                         // Only keys that move, zoom or pan repeat: holding Delete must
                         // trash one picture, not one after another.
                         let mods = s.mods();
-                        let repeats = s.xkb_state.as_ref().is_some_and(|x| {
+                        let (keymap_repeats, repeats) = s.xkb_state.as_ref().map_or((false, false), |x| {
                             let kc = xkb::Keycode::new(key + 8);
-                            x.get_keymap().key_repeats(kc) && crate::app::key_repeats(x.key_get_one_sym(kc).raw(), mods)
+                            let k = x.get_keymap().key_repeats(kc);
+                            (k, k && crate::app::key_repeats(x.key_get_one_sym(kc).raw(), mods))
                         });
-                        // Any new press takes over from the key repeating before it, as
-                        // xkb's own repeat does: hold Right, tap Delete, and Right stops.
-                        s.repeat_key = repeats.then_some(key);
-                        s.arm_repeat(repeats);
+                        // A new press takes over from the key repeating before it, as xkb's
+                        // own repeat does: hold Right, tap Delete, and Right stops. Keys the
+                        // keymap never repeats (Shift, Ctrl and the other modifiers) leave
+                        // it running.
+                        if keymap_repeats {
+                            s.repeat_key = repeats.then_some(key);
+                            s.arm_repeat(repeats);
+                        }
                     }
                     wl_keyboard::KeyState::Released if s.repeat_key == Some(key) => {
                         s.repeat_key = None;
