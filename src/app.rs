@@ -24,7 +24,7 @@ use crate::view::{self, View};
 use crate::wl::{Cursor, Input, Mods, Offer, Producer, Wl};
 
 const BTN_LEFT: u32 = 0x110;
-const TOAST_FOR: Duration = Duration::from_secs(4);
+const TOAST_FOR: Duration = crate::tokens::motion::TOAST;
 
 /// What's known about one picture in the list. Only the current one and its
 /// neighbours are kept.
@@ -785,7 +785,7 @@ impl App {
                 self.all();
             } else {
                 let (a, b) = (layout.tile_rect(old, g.scroll), layout.tile_rect(g.focus, g.scroll));
-                let ring = ui::px(ui::RING + 2.0, self.scale);
+                let ring = ui::px(ui::RING + ui::RING_GAP, self.scale);
                 let grow = |r: Rect| Rect::new(r.x - ring, r.y - ring, r.w + ring * 2, r.h + ring * 2);
                 self.damage = self.damage.union(grow(a)).union(grow(b));
                 // The caption names the focused tile.
@@ -812,7 +812,7 @@ impl App {
         let Some(g) = &self.grid else { return };
         let layout = self.grid_layout();
         let (vis, next) = layout.wanted(g.scroll, self.files.len());
-        let inner = (layout.tile - ui::px(8.0, self.scale) * 2).max(16) as u32;
+        let inner = (layout.tile - ui::px(ui::THUMB_INSET, self.scale) * 2).max(ui::THUMB_MIN) as u32;
         let mut jobs = Vec::new();
         for i in vis.clone().chain(next.clone()) {
             let path = &self.files[i];
@@ -1046,7 +1046,7 @@ impl App {
         c.fill(damage, colors.base);
         c.set_clip(damage.intersect(Rect::new(0, 0, w, layout.view_h)));
         let ring = ui::px(ui::RING, scale).max(2);
-        let ring_gap = ui::px(2.0, scale).max(1);
+        let ring_gap = ui::px(ui::RING_GAP, scale).max(1);
         let (vis, _) = layout.wanted(scroll, self.files.len());
         for i in vis {
             let r = layout.tile_rect(i, scroll);

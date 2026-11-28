@@ -161,11 +161,17 @@ latter's options.
 
 ## Design values
 
-There's no `design/tokens.json` yet. Colours aren't fixed values here: like Gannet, the
-viewer takes them from the aliasOS theme at run time and derives the rest, held to
-WCAG AA (`src/theme.rs`). Sizes (margins, tile size, focus ring, minimum window) are
-constants at the top of `src/ui.rs` and `src/main.rs`. Whether to move them into a token
-file is in NOTES.md as a question.
+`design/tokens.json` holds every design value: the colour roles, the font and text size,
+spacing, the corner radius, sizes (the 168 px grid tile, the 44 px touch target, the
+3 px focus ring, the 560x420 smallest window) and timings such as the toast's 4 s.
+`design/build` writes them to `src/tokens.rs`, which is generated and never edited by
+hand, and the code uses only those constants. See `design/README.md`.
+
+Colours aren't fixed values here: like Gannet, the viewer takes them from the aliasOS
+theme at run time and derives the rest, held to WCAG AA (`src/theme.rs`). The token file
+lists what it derives in every theme aliasOS ships and in the built-in light and dark,
+and CI checks every text and focus pair in each of them (`design/build --check`), and
+that the list matches what the viewer derives (`cargo test`).
 
 ## Layout
 

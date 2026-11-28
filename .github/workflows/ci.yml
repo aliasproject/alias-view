@@ -1,0 +1,76 @@
+# Runs on GitHub's hosted runners, as Gannet's and Alias Calc's CI do: the repo is open
+# source, and the org's self-hosted home runners take private repos only. No test opens
+# a window.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A PR's runs share a group, so a new push cancels the one it supersedes.
+# Each push to main has a group of its own, so every commit gets a result.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The jobs run pull request code: the token reads only.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # `make check`: the tests and clippy, in release as the Makefile runs them. In current
+  # Arch, where aliasOS's package is built: libheif-rs needs libheif 1.23 or newer, which
+  # Ubuntu doesn't have. As an ordinary user, not root, as Gannet's CI does, so the Trash
+  # tests see the permissions a desktop user would. A font is installed so the test that
+  # fits the key list in the smallest window has something to measure.
+  check:
+    name: make check
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    timeout-minutes: 45
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm --needed git make rust gcc pkgconf clang libheif libxkbcommon fontconfig ttf-dejavu >/dev/null
+      # Fork code runs after this, so the token isn't left in git's config.
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .ci/cargo/registry
+            target/release
+          key: check-${{ hashFiles('Cargo.lock') }}
+          restore-keys: check-
+      - name: make check
+        run: |
+          useradd -m -u "$(stat -c %u .)" ci 2>/dev/null || useradd -m ci
+          chown -R ci: .
+          setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci CARGO_HOME="$PWD/.ci/cargo" CARGO_TERM_COLOR=always make check
+
+  # design/tokens.json is the source of src/tokens.rs (design/README.md). This checks
+  # that the generated file is current and that every contrast pair passes WCAG 2.2 AA
+  # in every theme listed, which is every theme aliasOS ships plus the built-in two. The
+  # make check job's tests check that those colours are what the viewer derives. The
+  # generator is a small crate with no dependencies, so this needs only Rust.
+  design:
+    name: design tokens
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # The generator builds into target/design-build (gitignored), apart from the app's builds.
+      - run: cargo fmt --manifest-path design/Cargo.toml --check
+      - run: cargo clippy --manifest-path design/Cargo.toml --target-dir target/design-build --all-targets --locked -- -D warnings
+      - run: cargo test --manifest-path design/Cargo.toml --target-dir target/design-build --locked
+      - run: design/build --check

@@ -5,6 +5,7 @@
 use crate::canvas::{Canvas, Rect};
 use crate::text::Text;
 use crate::theme::Colors;
+use crate::tokens::{radius, scale, size, spacing};
 
 /// The key list, as `?` shows it and a screen reader reads it.
 pub const KEYS: &[(&str, &str)] = &[
@@ -23,23 +24,32 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Esc, q", "Back out, quit"),
 ];
 
-/// Sizes in logical pixels.
-pub const MARGIN: f64 = 16.0;
-pub const PAD: f64 = 14.0;
-pub const RADIUS: f64 = 8.0;
-pub const TILE: f64 = 168.0;
-pub const GAP: f64 = 12.0;
+/// Sizes in logical pixels, from design/tokens.json (src/tokens.rs).
+pub const MARGIN: f64 = spacing::MARGIN as f64;
+pub const PAD: f64 = spacing::PAD as f64;
+pub const RADIUS: f64 = radius::CORNER as f64;
+pub const TILE: f64 = size::TILE as f64;
+pub const GAP: f64 = spacing::GRID_GAP as f64;
+/// Between a label and its value in a panel of rows; twice this between columns.
+pub const ROW_GAP: f64 = spacing::ROW_GAP as f64;
+/// A panel's edge.
+pub const BORDER: f64 = size::BORDER_WIDTH as f64;
 /// The focus ring: 3 px, a little more than WCAG's 2 px minimum, with a 2 px gap
 /// between it and the thumbnail.
-pub const RING: f64 = 3.0;
-pub const CAPTION: f64 = 44.0;
+pub const RING: f64 = size::FOCUS_RING as f64;
+pub const RING_GAP: f64 = spacing::RING_GAP as f64;
+pub const CAPTION: f64 = size::CAPTION_BAR as f64;
+/// Around a thumbnail inside its tile.
+pub const THUMB_INSET: f64 = spacing::THUMB_INSET as f64;
+/// The smallest thumbnail asked for, in device pixels.
+pub const THUMB_MIN: i32 = size::THUMB_MIN as i32;
 
 pub fn px(v: f64, scale: f64) -> i32 {
     (v * scale).round() as i32
 }
 
 pub fn line_height(text: &Text) -> i32 {
-    (text.line_height() * 1.3).ceil() as i32
+    (text.line_height() * scale::LINE_HEIGHT).ceil() as i32
 }
 
 /// How a panel of rows is arranged: label and value side by side or stacked, in one
@@ -77,7 +87,7 @@ pub fn draw_rows(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, t
     let lh = line_height(text);
     let pad = px(PAD, scale);
     let margin = px(MARGIN, scale);
-    let gap = px(20.0, scale);
+    let gap = px(ROW_GAP, scale);
     let key_w = rows.iter().map(|(k, _)| text.measure(k)).fold(0.0f32, f32::max).ceil() as i32;
     let val_w = rows.iter().map(|(_, v)| text.measure(v)).fold(0.0f32, f32::max).ceil() as i32;
     let title_w = text.measure(title).ceil() as i32;
@@ -123,7 +133,7 @@ pub fn draw_rows(c: &mut Canvas, text: &mut Text, colors: &Colors, scale: f64, t
 
 /// A rounded panel with a one-pixel border that follows the corners.
 fn panel(c: &mut Canvas, r: Rect, colors: &Colors, scale: f64) {
-    let (radius, b) = (px(RADIUS, scale), px(1.0, scale).max(1));
+    let (radius, b) = (px(RADIUS, scale), px(BORDER, scale).max(1));
     c.rrect(r, radius, colors.border);
     c.rrect(Rect::new(r.x + b, r.y + b, r.w - b * 2, r.h - b * 2), (radius - b).max(0), colors.panel);
 }
@@ -233,7 +243,7 @@ mod tests {
         for scale in [1.0, 1.25, 2.0] {
             let g = GridLayout::new(px(1296.0, scale), px(864.0, scale), scale);
             // WCAG 2.2's target size, and our 44 px rule, in logical pixels.
-            assert!(g.tile as f64 / scale >= 44.0);
+            assert!(g.tile as f64 / scale >= size::TOUCH_TARGET as f64);
             assert_eq!(g.cols, 7, "scale {scale}");
             assert!(g.left >= 0);
         }
@@ -289,7 +299,7 @@ mod tests {
         // system's own font, as the app uses; without one there's nothing to measure.
         let Some((path, index)) = crate::text::fc_match(crate::text::UI_FONT) else { return };
         for scale in [1.0, 1.25, 2.0] {
-            let (w, h) = (px(560.0, scale), px(420.0, scale));
+            let (w, h) = (px(size::MIN_WINDOW_WIDTH as f64, scale), px(size::MIN_WINDOW_HEIGHT as f64, scale));
             let mut px_buf = vec![0u32; (w * h) as usize];
             let mut c = Canvas::new(&mut px_buf, w, h);
             let mut text = Text::new(crate::text::UI_PX * scale as f32, false);
