@@ -850,6 +850,13 @@ impl App {
             let c3 = copied.clone();
             mimes.push((mime.to_string(), Arc::new(move || c3.bytes().map(Arc::new))));
         }
+        // And the file itself, last, for pasting into a file manager. Targets that want a
+        // picture take one of the picture types first.
+        if !mimes.is_empty()
+            && let Some(uris) = crate::clip::uri_list(&path).map(Arc::new)
+        {
+            mimes.push(("text/uri-list".into(), Arc::new(move || Some(uris.clone()))));
+        }
         if let (true, Err(why)) = (mimes.is_empty(), &whole) {
             self.toast(format!("Can't copy {name}: {why}"));
         } else if wl.set_clipboard(Offer { mimes }) {

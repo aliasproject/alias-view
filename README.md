@@ -24,8 +24,8 @@ already has the picture in it.
 | Space | Pause or play an animation |
 | `g`, then arrows and Enter | Folder grid; Enter opens the focused picture |
 | `i` | Picture info: name, size, file size, format, date taken, camera |
-| Ctrl+C | Copy the picture (as PNG, and as the file itself for common types) |
-| Delete, Ctrl+Z | Move to the Trash, put the last one back |
+| Ctrl+C | Copy the picture (as PNG, as the file's own bytes for common types, and as the file for pasting into a file manager) |
+| Delete, Ctrl+Z | Move to the Trash (the home Trash, or the disk's own on another disk), put the last one back |
 | `?` | The key list |
 | Escape, `q` | Escape closes a panel, leaves zoom or the grid, then quits; `q` quits |
 

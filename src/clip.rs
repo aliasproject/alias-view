@@ -1,5 +1,6 @@
 //! What Ctrl+C puts on the clipboard: the picture as PNG, made at full size only when
-//! another program pastes it, and the file's own bytes for formats others take as is.
+//! another program pastes it, the file's own bytes for formats others take as is, and
+//! the file itself as a `text/uri-list`, which file managers such as Gannet paste.
 //!
 //! Both are read from the file opened at copy time, not from its path at paste time:
 //! Delete moves the file into the Trash and a rename moves it elsewhere, and either
@@ -83,6 +84,14 @@ impl Copied {
     }
 }
 
+/// The file as a `text/uri-list`: one `file://` URI, ended with CRLF as RFC 2483 asks.
+/// It names the path at copy time, so it's the one offer a later Delete or rename
+/// leaves pointing at nothing.
+pub fn uri_list(path: &Path) -> Option<Vec<u8>> {
+    let abs = std::path::absolute(path).ok()?;
+    Some(format!("file://{}\r\n", crate::trash::encode_path(&abs)).into_bytes())
+}
+
 pub fn encode_png(p: &pixels::Pixels) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     {
@@ -101,6 +110,13 @@ pub fn encode_png(p: &pixels::Pixels) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_is_offered_as_a_file_uri() {
+        assert_eq!(uri_list(Path::new("/home/me/My Photos/été #2.jpg")).unwrap(), b"file:///home/me/My%20Photos/%C3%A9t%C3%A9%20%232.jpg\r\n");
+        let rel = String::from_utf8(uri_list(Path::new("a.jpg")).unwrap()).unwrap();
+        assert!(rel.starts_with("file:///") && rel.ends_with("/a.jpg\r\n"), "a relative path is made absolute: {rel}");
+    }
 
     #[test]
     fn a_paste_after_delete_or_rename_still_has_the_picture() {
