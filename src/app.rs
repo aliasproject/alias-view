@@ -226,7 +226,7 @@ impl App {
             return;
         }
         let bx = self.win;
-        for i in [self.cur + 1, self.cur.wrapping_sub(1)] {
+        for i in self.neighbours() {
             let Some(path) = self.files.get(i).cloned() else { continue };
             let e = self.pictures.entry(path.clone()).or_default();
             if e.screen.is_none() && e.error.is_none() && !e.asked {
@@ -236,9 +236,16 @@ impl App {
         }
     }
 
+    /// The pictures either side of the current one. Next and Previous go round at the
+    /// ends, so the first and last pictures are each other's neighbours.
+    fn neighbours(&self) -> [usize; 2] {
+        let n = self.files.len().max(1);
+        [(self.cur + 1) % n, (self.cur + n - 1) % n]
+    }
+
     /// Keeps the current picture and its neighbours, and nothing else.
     fn evict(&mut self) {
-        let keep: Vec<PathBuf> = [self.cur.wrapping_sub(1), self.cur, self.cur + 1].iter().filter_map(|&i| self.files.get(i).cloned()).collect();
+        let keep: Vec<PathBuf> = std::iter::once(self.cur).chain(self.neighbours()).filter_map(|i| self.files.get(i).cloned()).collect();
         self.pictures.retain(|p, _| keep.contains(p));
         let cur = self.path().map(|p| p.to_path_buf());
         for (p, e) in self.pictures.iter_mut() {
@@ -484,7 +491,7 @@ impl App {
 
     pub fn input(&mut self, wl: &mut Wl, ev: Input) {
         match ev {
-            Input::Key { keysym, utf8, mods, .. } => self.key(wl, keysym, &utf8, mods),
+            Input::Key { keysym, utf8, mods, repeat } => self.key(wl, keysym, &utf8, mods, repeat),
             Input::Move { x, y } => {
                 let (x, y) = (x * self.scale, y * self.scale);
                 if let (Some((dx0, dy0)), Some(img)) = (self.drag, self.img()) {
@@ -572,7 +579,7 @@ impl App {
         self.a11y_dirty = true;
     }
 
-    fn key(&mut self, wl: &mut Wl, sym: u32, utf8: &str, mods: Mods) {
+    fn key(&mut self, wl: &mut Wl, sym: u32, utf8: &str, mods: Mods, repeat: bool) {
         let ctrl = mods.ctrl;
         if ctrl {
             match sym {
@@ -621,8 +628,8 @@ impl App {
                     self.after_view_change();
                 }
             }
-            k::KEY_Right | k::KEY_Page_Down | k::KEY_n | k::KEY_KP_Page_Down => self.step(1),
-            k::KEY_Left | k::KEY_Page_Up | k::KEY_p | k::KEY_KP_Page_Up => self.step(-1),
+            k::KEY_Right | k::KEY_Page_Down | k::KEY_n | k::KEY_KP_Page_Down => self.step(1, repeat),
+            k::KEY_Left | k::KEY_Page_Up | k::KEY_p | k::KEY_KP_Page_Up => self.step(-1, repeat),
             k::KEY_Home | k::KEY_KP_Home => self.go(0),
             k::KEY_End | k::KEY_KP_End => self.go(self.files.len().saturating_sub(1)),
             k::KEY_plus | k::KEY_equal | k::KEY_KP_Add => self.zoom_by(view::STEP, Some(self.pointer)),
@@ -646,18 +653,20 @@ impl App {
         }
     }
 
-    fn step(&mut self, by: isize) {
+    /// Next or previous picture. A press past either end goes round to the other end;
+    /// a held key stops at the end, so holding Right doesn't go round and round.
+    fn step(&mut self, by: isize, repeat: bool) {
         let n = self.files.len();
-        if n == 0 {
+        if n < 2 {
             return;
         }
         let next = self.cur as isize + by;
-        if next < 0 {
-            self.toast("This is the first picture");
-        } else if next as usize >= n {
-            self.toast("This is the last picture");
-        } else {
+        if (0..n as isize).contains(&next) {
             self.go(next as usize);
+        } else if !repeat {
+            let (to, msg) = if next < 0 { (n - 1, "Back to the last picture") } else { (0, "Back to the first picture") };
+            self.go(to);
+            self.toast(msg);
         }
     }
 
@@ -1232,6 +1241,26 @@ mod tests {
             a.paint();
             assert!(moved == a.frame, "a toast's pixels were left behind");
         }
+    }
+
+    #[test]
+    fn next_and_previous_go_round_on_a_press_and_stop_when_held() {
+        let mut a = app(&["/nowhere/a.jpg", "/nowhere/b.jpg", "/nowhere/c.jpg"]);
+        let toast = |a: &App| a.toast.as_ref().map(|(t, _)| t.clone());
+        a.step(-1, true);
+        assert_eq!((a.cur, toast(&a)), (0, None), "held Left stops at the first picture");
+        a.step(-1, false);
+        assert_eq!((a.cur, toast(&a).as_deref()), (2, Some("Back to the last picture")));
+        a.toast = None;
+        a.step(1, true);
+        assert_eq!((a.cur, toast(&a)), (2, None), "held Right stops at the last picture");
+        a.step(1, false);
+        assert_eq!((a.cur, toast(&a).as_deref()), (0, Some("Back to the first picture")));
+        // The last picture is the first one's neighbour, so going round doesn't wait.
+        assert!(a.neighbours().contains(&2) && a.neighbours().contains(&1));
+        let mut one = app(&["/nowhere/only.jpg"]);
+        one.step(1, false);
+        assert_eq!((one.cur, toast(&one)), (0, None), "one picture has nowhere to go");
     }
 
     #[test]

@@ -15,8 +15,8 @@ already has the picture in it.
 
 | Keys | What they do |
 | --- | --- |
-| Right, Page Down, `n` | Next picture |
-| Left, Page Up, `p` | Previous picture |
+| Right, Page Down, `n` | Next picture; a press on the last goes round to the first |
+| Left, Page Up, `p` | Previous picture; a press on the first goes round to the last |
 | Home, End | First, last picture |
 | `+`, `-`, wheel, pinch | Zoom in and out about the pointer |
 | `0`, `1` | Fit to the window, actual size |
@@ -32,7 +32,7 @@ already has the picture in it.
 ## Formats
 
 JPEG, PNG, WebP (still and animated), GIF (animated), BMP, TIFF, ICO, AVIF, HEIC/HEIF,
-JPEG XL and SVG. EXIF orientation is applied for JPEG, WebP and TIFF; for HEIC and AVIF,
+JPEG XL and SVG (and .svgz). EXIF orientation is applied for JPEG, WebP and TIFF; for HEIC and AVIF,
 libheif applies the file's own rotation and mirroring, which HEIF uses in place of EXIF's.
 
 Any picture up to 268 megapixels (2^28 pixels, 1 GiB decoded) opens at full size. A
