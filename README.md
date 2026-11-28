@@ -165,7 +165,9 @@ latter's options.
 spacing, the corner radius, sizes (the 168 px grid tile, the 44 px touch target, the
 3 px focus ring, the 560x420 smallest window) and timings such as the toast's 4 s.
 `design/build` writes them to `src/tokens.rs`, which is generated and never edited by
-hand, and the code uses only those constants. See `design/README.md`.
+hand, and the drawing code takes every size, timing and font from it. Behaviour stays in
+the code: zoom steps (`src/view.rs`) and how far a key or the wheel pans or scrolls
+(`src/app.rs`). See `design/README.md`.
 
 Colours aren't fixed values here: like Gannet, the viewer takes them from the aliasOS
 theme at run time and derives the rest, held to WCAG AA (`src/theme.rs`). The token file
