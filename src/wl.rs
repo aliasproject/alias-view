@@ -791,10 +791,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                             let kc = xkb::Keycode::new(key + 8);
                             x.get_keymap().key_repeats(kc) && crate::app::key_repeats(x.key_get_one_sym(kc).raw(), mods)
                         });
-                        if repeats {
-                            s.repeat_key = Some(key);
-                            s.arm_repeat(true);
-                        }
+                        // Any new press takes over from the key repeating before it, as
+                        // xkb's own repeat does: hold Right, tap Delete, and Right stops.
+                        s.repeat_key = repeats.then_some(key);
+                        s.arm_repeat(repeats);
                     }
                     wl_keyboard::KeyState::Released if s.repeat_key == Some(key) => {
                         s.repeat_key = None;
