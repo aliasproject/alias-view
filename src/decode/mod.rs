@@ -419,6 +419,8 @@ fn decode_jxl(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
 fn decode_svg(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want) -> Result<Decoded, String> {
     use resvg::{tiny_skia, usvg};
     let data = std::fs::read(path).map_err(|e| describe(&e))?;
+    // An .svgz is unpacked first, so the check for text below reads the SVG itself.
+    let data = if data.starts_with(&[0x1f, 0x8b]) { usvg::decompress_svgz(&data).map_err(|e| format!("broken SVG ({e})"))? } else { data };
     let mut opt = usvg::Options { resources_dir: path.parent().map(|p| p.to_path_buf()), ..Default::default() };
     // Most SVGs have no text. For those that do, loading every font on the system takes
     // a quarter of a second, so only fontconfig's choice for each generic family loads.
@@ -537,6 +539,46 @@ mod tests {
         }
         std::fs::write(dir.join("ok.jpg"), claiming(4000, 3000, true)).unwrap();
         assert_eq!(decode(&dir.join("ok.jpg"), Want::Full, 4).unwrap().pixels.w, 4000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `data` gzipped, with stored (uncompressed) deflate blocks: no encoder needed.
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+        let chunks: Vec<&[u8]> = data.chunks(65535).collect();
+        for (i, c) in chunks.iter().enumerate() {
+            out.push((i + 1 == chunks.len()) as u8);
+            out.extend_from_slice(&(c.len() as u16).to_le_bytes());
+            out.extend_from_slice(&(!(c.len() as u16)).to_le_bytes());
+            out.extend_from_slice(c);
+        }
+        let mut crc = !0u32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        out.extend_from_slice(&(!crc).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn text_in_an_svgz_gets_its_fonts() {
+        if crate::text::fc_match("sans-serif").is_none() {
+            eprintln!("no fontconfig here; skipped");
+            return;
+        }
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='60'><rect width='200' height='60' fill='white'/><text x='10' y='45' font-family='sans-serif' font-size='40' fill='black'>Hello</text></svg>";
+        let dir = std::env::temp_dir().join(format!("alias-view-svgz-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("words.svgz");
+        std::fs::write(&path, gzip(svg.as_bytes())).unwrap();
+        let d = decode(&path, Want::Full, 1).unwrap();
+        // Text with no fonts loaded draws nothing, leaving only the white.
+        let dark = d.pixels.px.iter().filter(|&&p| (p >> 8) & 255 < 100).count();
+        assert!(dark > 100, "{dark} dark pixels: the text wasn't drawn");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

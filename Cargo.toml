@@ -14,7 +14,7 @@ gif = "0.14.2"
 image-webp = "0.2.4"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "ico", "tiff"] }
 jxl-oxide = { version = "0.12.6", default-features = false, features = ["rayon"] }
-resvg = { version = "0.50.0", default-features = false, features = ["text", "system-fonts"] }
+resvg = { version = "0.50.0", default-features = false, features = ["text", "system-fonts", "svgz"] }
 libheif-rs = { version = "3.0.0", default-features = false, features = ["v1_23"] }
 accesskit = "0.25.2"
 accesskit_unix = "0.24.1"
