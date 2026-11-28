@@ -1,13 +1,16 @@
-//! The freedesktop Trash (spec 1.0), home Trash only: `$XDG_DATA_HOME/Trash`, which is
-//! `~/.local/share/Trash` by default. The `.trashinfo` file is written first with
-//! `O_EXCL`, and the name it reserves is then used in `files/`, so two programs trashing
-//! at once can't take the same name. Restoring moves the file back and removes its info.
+//! The freedesktop Trash (spec 1.0), as Gannet uses it. A file on the same disk as the
+//! home Trash (`$XDG_DATA_HOME/Trash`, `~/.local/share/Trash` by default) goes there.
+//! One on another disk, a USB stick say, goes to that disk's Trash: `$topdir/.Trash/$uid`
+//! if the disk has a valid shared `.Trash` (a real folder with the sticky bit), or else
+//! `$topdir/.Trash-$uid`. The `.trashinfo` file is written first with `O_EXCL`, and the
+//! name it reserves is then used in `files/`, so two programs trashing at once can't
+//! take the same name. Restoring moves the file back and removes its info.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,18 +26,123 @@ pub fn home_trash() -> PathBuf {
     data.join("Trash")
 }
 
-fn ensure_dirs(root: &Path) -> std::io::Result<()> {
+fn ensure_dirs(root: &Path) -> io::Result<()> {
     for d in [root.join("files"), root.join("info")] {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
     }
     Ok(())
 }
 
-/// Moves `path` into the Trash at `root`.
-pub fn trash(root: &Path, path: &Path) -> Result<Trashed, String> {
-    ensure_dirs(root).map_err(|e| format!("can't make the Trash folder: {e}"))?;
-    let name = path.file_name().ok_or("that has no name")?;
-    let info_text = format!("[Trash Info]\nPath={}\nDeletionDate={}\n", encode_path(path), local_now());
+/// One Trash folder to try, and what `Path=` in its info files is relative to.
+struct Place {
+    root: PathBuf,
+    relative_to: Option<PathBuf>,
+    /// On a disk other users can reach, so it has to be checked as ours.
+    shared: bool,
+}
+
+/// Why an attempt failed: this Trash folder can't be used, so try the next one, or the
+/// file itself couldn't move, which the next folder wouldn't change. A move across
+/// disks counts as the first kind.
+enum Failure {
+    Place(io::Error),
+    Move(io::Error),
+}
+
+/// Moves `path` into the home Trash at `home`, or into its own disk's Trash.
+pub fn trash(home: &Path, path: &Path) -> Result<Trashed, String> {
+    ensure_dirs(home).map_err(|e| format!("can't make the Trash folder: {e}"))?;
+    let abs = absolute_parent(path).map_err(|e| format!("can't move it to the Trash: {e}"))?;
+    let dev = fs::symlink_metadata(&abs).map_err(|e| format!("can't move it to the Trash: {e}"))?.dev();
+    let same_disk = fs::metadata(home).is_ok_and(|m| m.dev() == dev);
+    // Even on the home Trash's disk a bind mount can refuse the move, so the disk's own
+    // Trash comes next, as in Gannet.
+    let top = top_of_disk(&abs, dev);
+    trash_to(home, &abs, same_disk, top.as_deref(), rustix::process::getuid().as_raw())
+}
+
+/// The work of `trash`, with the disk worked out, so tests can stand a folder in for one.
+fn trash_to(home: &Path, abs: &Path, same_disk: bool, top: Option<&Path>, uid: u32) -> Result<Trashed, String> {
+    let mut places = Vec::new();
+    if same_disk {
+        places.push(Place { root: home.to_path_buf(), relative_to: None, shared: false });
+    }
+    // A `.Trash-$uid` at the top of the disk could be the home Trash only in odd setups;
+    // skipping that keeps a file from being trashed into itself.
+    if let Some(top) = top.filter(|t| t.join(format!(".Trash-{uid}")) != home) {
+        let admin = top.join(".Trash");
+        if valid_admin_trash(&admin) {
+            places.push(Place { root: admin.join(uid.to_string()), relative_to: Some(top.to_path_buf()), shared: true });
+        }
+        places.push(Place { root: top.join(format!(".Trash-{uid}")), relative_to: Some(top.to_path_buf()), shared: true });
+    }
+    let mut last = None;
+    for place in &places {
+        match move_into(place, abs) {
+            Ok(t) => return Ok(t),
+            Err(Failure::Move(e)) if e.raw_os_error() != Some(libc_exdev()) => return Err(format!("can't move it to the Trash: {e}")),
+            Err(Failure::Move(e)) => last = Some((place.shared, e)),
+            Err(Failure::Place(e)) if !place.shared => return Err(format!("can't write to the Trash: {e}")),
+            Err(Failure::Place(e)) => last = Some((true, e)),
+        }
+    }
+    Err(match last {
+        Some((true, e)) if e.raw_os_error() != Some(libc_exdev()) => format!("this disk's Trash can't be used ({e}), so it stays where it is"),
+        _ => "it's on a disk without a Trash, so it stays where it is".into(),
+    })
+}
+
+fn libc_exdev() -> i32 {
+    rustix::io::Errno::XDEV.raw_os_error()
+}
+
+/// Where the disk holding `abs` starts: the highest folder above it still on `dev`.
+fn top_of_disk(abs: &Path, dev: u64) -> Option<PathBuf> {
+    let mut top = abs.parent()?.to_path_buf();
+    for p in abs.parent()?.ancestors().skip(1) {
+        match fs::metadata(p) {
+            Ok(m) if m.dev() == dev => top = p.to_path_buf(),
+            _ => break,
+        }
+    }
+    Some(top)
+}
+
+/// Canonicalizes the folder, not the file: a symlink gets trashed, not its target.
+fn absolute_parent(path: &Path) -> io::Result<PathBuf> {
+    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "that has no name"))?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    Ok(fs::canonicalize(parent)?.join(name))
+}
+
+/// The spec: a shared `.Trash` must be a real folder with the sticky bit, not a symlink.
+fn valid_admin_trash(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.mode() & 0o1000 != 0)
+}
+
+/// A shared disk's Trash must be a real folder that we own. Otherwise another user could
+/// read what's trashed there, or a symlink could send it somewhere else.
+fn verify_ours(root: &Path) -> io::Result<()> {
+    let m = fs::symlink_metadata(root)?;
+    if m.is_dir() && m.uid() == rustix::process::geteuid().as_raw() { Ok(()) } else { Err(io::Error::other("its Trash folder isn't safe to use")) }
+}
+
+fn move_into(place: &Place, abs: &Path) -> Result<Trashed, Failure> {
+    // Checked before and after making it: before, so nothing is made through a symlink.
+    if place.shared && fs::symlink_metadata(&place.root).is_ok() {
+        verify_ours(&place.root).map_err(Failure::Place)?;
+    }
+    ensure_dirs(&place.root).map_err(Failure::Place)?;
+    if place.shared {
+        verify_ours(&place.root).map_err(Failure::Place)?;
+    }
+    let shown = match &place.relative_to {
+        Some(top) => abs.strip_prefix(top).unwrap_or(abs),
+        None => abs,
+    };
+    let name = abs.file_name().ok_or_else(|| Failure::Move(io::Error::from(io::ErrorKind::InvalidInput)))?;
+    let info_text = format!("[Trash Info]\nPath={}\nDeletionDate={}\n", encode_path(shown), local_now());
+    let root = &place.root;
     for n in 1..10_000 {
         let candidate = trash_name(name, n);
         let file = root.join("files").join(&candidate);
@@ -46,23 +154,23 @@ pub fn trash(root: &Path, path: &Path) -> Result<Trashed, String> {
         }
         let mut f = match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&info) {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("can't write to the Trash: {e}")),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(Failure::Place(e)),
         };
         if let Err(e) = f.write_all(info_text.as_bytes()) {
             let _ = fs::remove_file(&info);
-            return Err(format!("can't write to the Trash: {e}"));
+            return Err(Failure::Place(e));
         }
         drop(f);
-        return match fs::rename(path, &file) {
-            Ok(()) => Ok(Trashed { original: path.to_path_buf(), file, info }),
+        return match fs::rename(abs, &file) {
+            Ok(()) => Ok(Trashed { original: abs.to_path_buf(), file, info }),
             Err(e) => {
                 let _ = fs::remove_file(&info);
-                Err(if e.raw_os_error() == Some(18) { "it's on another disk from the home Trash, so it stays where it is".into() } else { format!("can't move it to the Trash: {e}") })
+                Err(Failure::Move(e))
             }
         };
     }
-    Err("the Trash has too many files with that name".into())
+    Err(Failure::Place(io::Error::other("the Trash has too many files with that name")))
 }
 
 /// Puts a trashed file back where it was, unless something has taken its place. The
@@ -264,6 +372,80 @@ mod tests {
         let root = d.join("Trash");
         assert!(trash(&root, &d.join("gone.jpg")).is_err());
         assert_eq!(fs::read_dir(root.join("info")).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    fn me() -> u32 {
+        rustix::process::getuid().as_raw()
+    }
+
+    #[test]
+    fn a_file_on_another_disk_goes_to_that_disks_trash_and_comes_back() {
+        let d = scratch("disk");
+        let (home, top) = (d.join("home/Trash"), d.join("usb"));
+        fs::create_dir_all(top.join("Photos")).unwrap();
+        let pic = top.join("Photos/beach.jpg");
+        fs::write(&pic, b"pixels").unwrap();
+        let t = trash_to(&home, &pic, false, Some(&top), me()).unwrap();
+        let root = top.join(format!(".Trash-{}", me()));
+        assert_eq!(t.file, root.join("files/beach.jpg"));
+        assert_eq!(fs::symlink_metadata(&root).unwrap().mode() & 0o777, 0o700);
+        let info = fs::read_to_string(&t.info).unwrap();
+        assert!(info.contains("\nPath=Photos/beach.jpg\n"), "Path= is relative to the disk's top: {info}");
+        assert!(!home.join("files/beach.jpg").exists());
+        restore(&t).unwrap();
+        assert_eq!(fs::read(&pic).unwrap(), b"pixels");
+        assert!(!t.file.exists() && !t.info.exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_shared_trash_is_used_only_when_it_is_a_sticky_folder() {
+        let d = scratch("admin");
+        let (home, top) = (d.join("home/Trash"), d.join("usb"));
+        fs::create_dir_all(top.join(".Trash")).unwrap();
+        let pic = top.join("a.jpg");
+        // Not sticky: the spec says to ignore it.
+        fs::write(&pic, b"1").unwrap();
+        let t = trash_to(&home, &pic, false, Some(&top), me()).unwrap();
+        assert!(t.file.starts_with(top.join(format!(".Trash-{}", me()))), "{:?}", t.file);
+        fs::set_permissions(top.join(".Trash"), std::os::unix::fs::PermissionsExt::from_mode(0o1777)).unwrap();
+        fs::write(&pic, b"2").unwrap();
+        let t = trash_to(&home, &pic, false, Some(&top), me()).unwrap();
+        assert_eq!(t.file, top.join(format!(".Trash/{}/files/a.jpg", me())));
+        restore(&t).unwrap();
+        assert_eq!(fs::read(&pic).unwrap(), b"2");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_disk_trash_that_is_a_symlink_is_refused_and_the_file_stays() {
+        let d = scratch("symlink");
+        let (home, top) = (d.join("home/Trash"), d.join("usb"));
+        let elsewhere = d.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(&top).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, top.join(format!(".Trash-{}", me()))).unwrap();
+        let pic = top.join("a.jpg");
+        fs::write(&pic, b"x").unwrap();
+        let e = trash_to(&home, &pic, false, Some(&top), me()).unwrap_err();
+        assert!(e.contains("stays where it is"), "{e}");
+        assert!(pic.exists());
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "nothing was made through the symlink");
+        // No disk at all to put it on says so too.
+        assert!(trash_to(&home, &pic, false, None, me()).unwrap_err().contains("without a Trash"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_top_of_a_disk_is_the_highest_folder_on_it() {
+        let d = scratch("top");
+        fs::create_dir_all(d.join("a/b")).unwrap();
+        let dev = fs::metadata(&d).unwrap().dev();
+        let top = top_of_disk(&d.join("a/b/c.jpg"), dev).unwrap();
+        assert!(d.starts_with(&top), "{top:?}");
+        // A device nothing is on stops at the file's own folder.
+        assert_eq!(top_of_disk(&d.join("a/b/c.jpg"), u64::MAX).unwrap(), d.join("a/b"));
         let _ = fs::remove_dir_all(&d);
     }
 
