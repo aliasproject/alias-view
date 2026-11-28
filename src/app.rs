@@ -422,20 +422,24 @@ impl App {
         self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
     }
 
+    /// Shows a message, and tells the screen reader. Every press says it again, even
+    /// when the words are the same, so a second Ctrl+Z or wrap isn't met with silence.
     pub fn toast(&mut self, msg: impl Into<String>) {
-        let msg = msg.into();
-        let until = Instant::now() + TOAST_FOR;
-        // The same message again, as a held key at the end sends it: keep it up longer,
-        // without drawing it again or telling the screen reader again.
-        if let Some((shown, t)) = &mut self.toast
-            && *shown == msg
-        {
-            *t = until;
-            return;
-        }
-        self.toast = Some((msg, until));
+        self.toast = Some((msg.into(), Instant::now() + TOAST_FOR));
         self.redraw_overlays();
         self.a11y_dirty = true;
+    }
+
+    /// A message from a held key: the same words again only keep it up longer, without
+    /// drawing it again or telling the screen reader on every repeat.
+    fn toast_held(&mut self, msg: &str) {
+        if let Some((shown, t)) = &mut self.toast
+            && shown == msg
+        {
+            *t = Instant::now() + TOAST_FOR;
+            return;
+        }
+        self.toast(msg);
     }
 
     /// Overlays changed: what they covered, and will cover, needs drawing again.
@@ -686,14 +690,18 @@ impl App {
             return;
         }
         if n == 1 {
-            self.toast("This is the only picture");
+            if repeat {
+                self.toast_held("This is the only picture");
+            } else {
+                self.toast("This is the only picture");
+            }
             return;
         }
         let next = self.cur as isize + by;
         if (0..n as isize).contains(&next) {
             self.go(next as usize);
         } else if repeat {
-            self.toast(if next < 0 { "This is the first picture" } else { "This is the last picture" });
+            self.toast_held(if next < 0 { "This is the first picture" } else { "This is the last picture" });
         } else {
             let (to, msg) = if next < 0 { (n - 1, "Back to the last picture") } else { (0, "Back to the first picture") };
             self.go(to);
@@ -1315,6 +1323,19 @@ mod tests {
         let mut one = app(&["/nowhere/only.jpg"]);
         one.step(1, false);
         assert_eq!((one.cur, toast(&one).as_deref()), (0, Some("This is the only picture")), "one picture has nowhere to go");
+        // A second press with the same words is said again: two wraps in a two-picture
+        // folder, or a second Right on the only picture, aren't met with silence.
+        one.a11y_dirty = false;
+        one.step(1, false);
+        assert!(one.a11y_dirty, "a second press wasn't announced");
+        let mut two = app(&["/nowhere/a.jpg", "/nowhere/b.jpg"]);
+        two.step(1, false);
+        two.step(1, false);
+        assert_eq!((two.cur, toast(&two).as_deref()), (0, Some("Back to the first picture")));
+        two.a11y_dirty = false;
+        two.step(1, false);
+        two.step(1, false);
+        assert!(two.a11y_dirty, "the second wrap wasn't announced");
     }
 
     #[test]

@@ -55,10 +55,11 @@ enum Failure {
 
 /// Moves `path` into the home Trash at `home`, or into its own disk's Trash.
 pub fn trash(home: &Path, path: &Path) -> Result<Trashed, String> {
-    ensure_dirs(home).map_err(|e| format!("can't make the Trash folder: {e}"))?;
     let abs = absolute_parent(path).map_err(|e| format!("can't move it to the Trash: {e}"))?;
     let dev = fs::symlink_metadata(&abs).map_err(|e| format!("can't move it to the Trash: {e}"))?.dev();
-    let same_disk = fs::metadata(home).is_ok_and(|m| m.dev() == dev);
+    // The home Trash is made only when it's used: a home Trash that can't be made
+    // mustn't stop a file on a USB stick going to the stick's own Trash.
+    let same_disk = disk_of(home) == Some(dev);
     // Even on the home Trash's disk a bind mount can refuse the move, so the disk's own
     // Trash comes next, as in Gannet.
     let top = top_of_disk(&abs, dev);
@@ -105,6 +106,11 @@ fn libc_exdev() -> i32 {
 }
 
 /// Where the disk holding `abs` starts: the highest folder above it still on `dev`.
+/// The disk `path` is on, or would be on once made: that of its nearest folder that exists.
+fn disk_of(path: &Path) -> Option<u64> {
+    path.ancestors().find_map(|p| fs::metadata(p).ok()).map(|m| m.dev())
+}
+
 fn top_of_disk(abs: &Path, dev: u64) -> Option<PathBuf> {
     let mut top = abs.parent()?.to_path_buf();
     for p in abs.parent()?.ancestors().skip(1) {
@@ -311,6 +317,19 @@ mod tests {
     }
 
     #[test]
+    fn the_home_trash_is_placed_on_its_disk_before_it_exists() {
+        let d = scratch("disk-of");
+        let home = d.join("not").join("made").join("Trash");
+        assert_eq!(disk_of(&home), Some(fs::metadata(&d).unwrap().dev()));
+        assert!(!home.exists(), "working out the disk makes nothing");
+        // Trashing still makes it, on first use.
+        let pic = d.join("a.jpg");
+        fs::write(&pic, b"x").unwrap();
+        let t = trash(&home, &pic).unwrap();
+        assert!(home.join("files").is_dir() && t.file.starts_with(&home));
+    }
+
+    #[test]
     fn trash_then_restore() {
         let d = scratch("round");
         let root = d.join("Trash");
@@ -412,7 +431,8 @@ mod tests {
         let d = scratch("missing");
         let root = d.join("Trash");
         assert!(trash(&root, &d.join("gone.jpg")).is_err());
-        assert_eq!(fs::read_dir(root.join("info")).unwrap().count(), 0);
+        // Nothing is made for it, or at least nothing is left in it.
+        assert!(fs::read_dir(root.join("info")).map_or(true, |d| d.count() == 0));
         let _ = fs::remove_dir_all(&d);
     }
 
