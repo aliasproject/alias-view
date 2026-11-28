@@ -4,13 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_aliasview");
+const BIN: &str = env!("CARGO_BIN_EXE_alias-view");
 
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let d = std::env::temp_dir().join(format!("aliasview-cli-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("alias-view-cli-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Scratch(d)
@@ -194,8 +194,8 @@ fn heic_still_decodes_after_the_binary_is_replaced_or_removed() {
     }
     for replaced in [false, true] {
         // Running from a file that's since been deleted, as after a package upgrade: the
-        // kernel then names this program ".../aliasview (deleted)".
-        let exe = s.path("aliasview");
+        // kernel then names this program ".../alias-view (deleted)".
+        let exe = s.path("alias-view");
         std::fs::copy(BIN, &exe).unwrap();
         let running = std::fs::File::open(&exe).unwrap();
         std::fs::remove_file(&exe).unwrap();

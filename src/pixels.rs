@@ -32,7 +32,7 @@ pub fn check_size(w: u32, h: u32) -> Result<(), String> {
 }
 
 pub fn too_big(w: u32, h: u32) -> String {
-    format!("at {w} \u{d7} {h} it's bigger than aliasview's limit of {} megapixels", MAX_PIXELS / 1_000_000)
+    format!("at {w} \u{d7} {h} it's bigger than Alias View's limit of {} megapixels", MAX_PIXELS / 1_000_000)
 }
 
 /// `n` copies of `v`, or an error when the system won't give the memory, where `vec!`

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::decode::is_picture_name;
 use crate::sort::natural_cmp;
 
-pub const USAGE: &str = "Usage: aliasview FILE...\n       aliasview FOLDER\n\nShows pictures. One file opens with the rest of its folder; several files are\nshown in the order given; a folder opens at its first picture.\n";
+pub const USAGE: &str = "Usage: alias-view FILE...\n       alias-view FOLDER\n\nShows pictures. One file opens with the rest of its folder; several files are\nshown in the order given; a folder opens at its first picture.\n";
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -95,7 +95,7 @@ pub fn parse(args: Vec<OsString>, cwd: &Path) -> Result<Command, String> {
         } else if p.exists() {
             files.push(p);
         } else {
-            eprintln!("aliasview: {} isn't there", p.display());
+            eprintln!("alias-view: {} isn't there", p.display());
         }
     }
     if files.is_empty() {
@@ -170,7 +170,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("aliasview-args-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("alias-view-args-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn errors_and_options() {
         assert!(parse(vec![], Path::new("/")).unwrap_err().contains("Usage"));
-        assert!(parse(os(&["/nonexistent/aliasview/x.jpg"]), Path::new("/")).unwrap_err().contains("isn't there"));
+        assert!(parse(os(&["/nonexistent/alias-view/x.jpg"]), Path::new("/")).unwrap_err().contains("isn't there"));
         assert!(parse(os(&["--bogus"]), Path::new("/")).unwrap_err().contains("unknown option"));
         assert_eq!(parse(os(&["--help"]), Path::new("/")).unwrap(), Command::Help);
         assert_eq!(parse(os(&["--version"]), Path::new("/")).unwrap(), Command::Version);

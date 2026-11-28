@@ -153,7 +153,7 @@ impl App {
 
     pub fn window_title(&self) -> String {
         if self.files.is_empty() {
-            return "aliasview".into();
+            return "Alias View".into();
         }
         format!("{} ({} of {})", self.name(), self.cur + 1, self.files.len())
     }
@@ -834,7 +834,7 @@ impl App {
                 Err(why) => format!("Copied {name} as the file only: {why}"),
             });
         } else {
-            self.toast("This desktop has no clipboard for aliasview to use");
+            self.toast("This desktop has no clipboard for Alias View to use");
         }
     }
 
@@ -1159,7 +1159,7 @@ mod tests {
         e.screen = Some(Pixels::new(300, 300, true).unwrap());
         e.zoom_asked = true;
         a.view.set_zoom(1.0, (65535, 65535), a.win);
-        let msg = "at 65535 \u{d7} 65535 it's bigger than aliasview's limit of 268 megapixels".to_string();
+        let msg = "at 65535 \u{d7} 65535 it's bigger than Alias View's limit of 268 megapixels".to_string();
         a.done(Done { job: Job { path: path.clone(), kind: Kind::Zoom, want: Want::Full }, result: Err(msg) });
         let e = &a.pictures[&path];
         assert!(e.screen.is_some() && e.error.is_none(), "the screen copy stays");

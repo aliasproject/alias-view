@@ -1,12 +1,14 @@
-# The MIME types are the formats aliasview opens. Video and audio stay with mpv.
+# The MIME types are the formats Alias View opens. Video and audio stay with mpv.
 [Desktop Entry]
 Type=Application
-Name=aliasview
+Name=Picture Viewer
 GenericName=Picture Viewer
 Comment=A very fast picture viewer
-Exec=aliasview %F
-Icon=com.aliasproject.Aliasview
+Exec=alias-view %F
+Icon=com.aliasproject.view
 Terminal=false
 Categories=Graphics;Viewer;
 StartupNotify=false
+Keywords=alias-view;Alias View;picture;photo;image;viewer;
+StartupWMClass=com.aliasproject.view
 MimeType=image/jpeg;image/pjpeg;image/png;image/apng;image/gif;image/webp;image/bmp;image/x-bmp;image/x-ms-bmp;image/tiff;image/vnd.microsoft.icon;image/x-icon;image/avif;image/heic;image/heif;image/heic-sequence;image/heif-sequence;image/jxl;image/svg+xml;image/svg+xml-compressed;

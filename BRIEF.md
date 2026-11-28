@@ -1,6 +1,6 @@
-# aliasview: design brief (v0.1)
+# Alias View: design brief (v0.1)
 
-aliasview is aliasOS's picture viewer (ALI-2258). It replaces `imv` as the
+Alias View is aliasOS's picture viewer (ALI-2258). It replaces `imv` as the
 default for pictures. Video and audio stay with `mpv` in v0.1. Rust, drawn on
 the CPU straight onto Wayland with no toolkit, in the style of aliasOS's file
 manager Gannet (`~/Projects/Rust/gannet`). That's our own code, so read it
@@ -16,7 +16,7 @@ by the startup test described below.
 Measured 2026-11-27 in headless sway (1920x1080, software rendering), three
 runs each:
 
-| Case | imv 5.0.1 | mpv 0.42 | aliasview target |
+| Case | imv 5.0.1 | mpv 0.42 | Alias View target |
 | --- | --- | --- | --- |
 | 24 MP JPEG (6000x4000, 7.8 MB): window shown | 51 ms | 250 ms | <= 50 ms, with the full picture drawn |
 | 24 MP JPEG: RSS after 1 s | 379 MB | 295 MB | <= 60 MB |
@@ -32,8 +32,8 @@ then.
 
 ## v0.1 scope (approved by Mike)
 
-1. **Open** `aliasview FILE...` or `aliasview DIR`. One window, floating
-   (`xdg_toplevel` with an app id of `com.aliasproject.Aliasview`), sized to
+1. **Open** `alias-view FILE...` or `alias-view DIR`. One window, floating
+   (`xdg_toplevel` with an app id of `com.aliasproject.view`), sized to
    the picture within 80% of the output, centred. A folder opens its first
    picture. Several files: those, in order. One file: it and the other
    pictures in its folder, sorted the way Gannet sorts names (natural order).
@@ -107,7 +107,7 @@ settings UI, a menu bar. If something else seems needed, write it in
 
 - Repo layout like Gannet's (workspace if it helps). `make`, `make check`
   (`cargo test` + `cargo clippy -- -D warnings`), `make benchmark`,
-  `make install PREFIX=...`. `packaging/com.aliasproject.Aliasview.desktop`
+  `make install PREFIX=...`. `packaging/com.aliasproject.view.desktop`
   with `MimeType=` for the image formats above and `Icon=` (a placeholder
   icon is fine; label it as one in NOTES.md).
 - Unit tests: argument handling, natural sort, EXIF orientation (all 8),
