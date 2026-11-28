@@ -184,10 +184,18 @@ fn move_into(place: &Place, abs: &Path) -> Result<Trashed, Failure> {
 /// Puts a trashed file back where it was, unless something has taken its place. The
 /// kernel checks that as it renames (`RENAME_NOREPLACE`), so a file made there a moment
 /// before can't be overwritten.
+/// The path to show the restored file under: the one the list had while it still leads
+/// to where the file went back, or else the resolved one, so the entry can't name some
+/// other folder's file after a symlink in its path has changed.
+pub fn restored_path(t: &Trashed) -> PathBuf {
+    let same = absolute_parent(&t.original).is_ok_and(|p| p == t.back_to);
+    if same { t.original.clone() } else { t.back_to.clone() }
+}
+
 pub fn restore(t: &Trashed) -> Result<(), String> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     use rustix::io::Errno;
-    let taken = || format!("{} is back already", t.back_to.display());
+    let taken = || format!("{} is back already", t.original.display());
     match renameat_with(CWD, &t.file, CWD, &t.back_to, RenameFlags::NOREPLACE) {
         Ok(()) => {}
         Err(Errno::EXIST) => return Err(taken()),
@@ -385,6 +393,7 @@ mod tests {
         let t = trash(&d.join("Trash"), &given).unwrap();
         assert_eq!(t.original, given, "undo must put back the path the list had");
         assert_eq!(t.back_to, fs::canonicalize(&real).unwrap().join("a.jpg"), "and restore to the folder it left");
+        assert_eq!(restored_path(&t), given, "the link unchanged, the list keeps its path");
         assert!(fs::read_to_string(&t.info).unwrap().contains(&format!("Path={}\n", encode_path(&fs::canonicalize(&real).unwrap().join("a.jpg")))));
         // The link now points somewhere else: the file still goes back to its own folder.
         let other = d.join("other");
@@ -393,6 +402,8 @@ mod tests {
         std::os::unix::fs::symlink(&other, d.join("link")).unwrap();
         restore(&t).unwrap();
         assert!(real.join("a.jpg").exists() && !other.join("a.jpg").exists());
+        // And the list gets the path that leads to it, not the link's new folder.
+        assert_eq!(restored_path(&t), t.back_to);
         let _ = fs::remove_dir_all(&d);
     }
 

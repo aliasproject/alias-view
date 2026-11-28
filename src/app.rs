@@ -863,8 +863,15 @@ impl App {
         // The file as it is, too, when it's a type other programs commonly take.
         let format = self.current().and_then(|p| p.info.as_ref()).and_then(|i| i.format);
         if let Some(mime) = format.and_then(crate::clip::mime_of).filter(|m| *m != "image/png" || whole.is_err()) {
-            let c3 = copied.clone();
-            mimes.push((mime.to_string(), Arc::new(move || c3.offered_bytes().map(Arc::new))));
+            if copied.is_gzip() {
+                // A gzipped SVG is unpacked now, once: offered as SVG only if that works.
+                if let Some(b) = copied.offered_bytes().map(Arc::new) {
+                    mimes.push((mime.to_string(), Arc::new(move || Some(b.clone()))));
+                }
+            } else {
+                let c3 = copied.clone();
+                mimes.push((mime.to_string(), Arc::new(move || c3.bytes().map(Arc::new))));
+            }
         }
         // And the file itself, last, for pasting into a file manager. Targets that want a
         // picture take one of the picture types first. Past the size limit in a type
@@ -915,7 +922,7 @@ impl App {
         match trash::restore(&t) {
             Ok(()) => {
                 let at = at.min(self.files.len());
-                self.files.insert(at, t.original.clone());
+                self.files.insert(at, trash::restored_path(&t));
                 self.cur = usize::MAX;
                 self.go(at);
                 self.toast(format!("Put back {name}"));

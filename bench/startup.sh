@@ -22,7 +22,7 @@ set -e
 for k in jpeg heic; do
     f=/w/$k/photo.jpg; [ $k = heic ] && f=/w/heic/photo.heic
     /w/alias-view $f 2>/w/alias-view-$k.err & P=$!
-    sleep 1; grim /w/alias-view-$k.png
+    sleep 1; grim /w/alias-view-$k.png || echo "screenshot failed" >> /w/alias-view-$k.err
     kill $P 2>/dev/null || echo "alias-view had already exited" >> /w/alias-view-$k.err
     wait $P 2>/dev/null || true
 done
@@ -40,6 +40,7 @@ python3 -c 'import zlib,struct,sys
 c=lambda t,d: struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d))
 raw=b"".join(b"\0"+b"\xff\x80\x00"*40 for _ in range(40))
 sys.stdout.buffer.write(b"\x89PNG\r\n\x1a\n"+c(b"IHDR",struct.pack(">IIBBBBB",40,40,8,2,0,0,0))+c(b"IDAT",zlib.compress(raw))+c(b"IEND",b""))' > /w/small.png
+rm -f /w/theme-before.png /w/theme-after.png
 /w/alias-view /w/small.png 2>/dev/null & P=$!
 sleep 1; grim /w/theme-before.png || true
 mkdir -p $T/next-theme

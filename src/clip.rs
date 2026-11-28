@@ -58,11 +58,17 @@ impl Copied {
         }
     }
 
-    /// What to offer as the file's own type. An .svgz is offered unpacked, as the
-    /// `image/svg+xml` a paste expects.
+    /// Whether the file is gzipped, as an .svgz (or an .svg saved gzipped) is.
+    pub fn is_gzip(&self) -> bool {
+        let mut head = [0u8; 2];
+        self.file.read_exact_at(&mut head, 0).is_ok() && head == [0x1f, 0x8b]
+    }
+
+    /// The file's bytes as its own type: a gzipped SVG unpacked, as the
+    /// `image/svg+xml` a paste expects, whatever its name. `None` if that fails.
     pub fn offered_bytes(&self) -> Option<Vec<u8>> {
         let b = self.bytes()?;
-        if b.starts_with(&[0x1f, 0x8b]) && self.name.to_ascii_lowercase().ends_with(".svgz") { decode::unpack_svgz(&b).ok() } else { Some(b) }
+        if b.starts_with(&[0x1f, 0x8b]) { decode::unpack_svgz(&b).ok() } else { Some(b) }
     }
 
     /// The picture at full size as a PNG file's bytes. Decoded from its path while that
@@ -127,7 +133,17 @@ mod tests {
         let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         std::io::Write::write_all(&mut enc, svg).unwrap();
         std::fs::write(&path, enc.finish().unwrap()).unwrap();
-        assert_eq!(Copied::open(&path).unwrap().offered_bytes().unwrap(), svg);
+        let c = Copied::open(&path).unwrap();
+        assert!(c.is_gzip());
+        assert_eq!(c.offered_bytes().unwrap(), svg);
+        // Saved gzipped under a plain .svg name, it's unpacked all the same.
+        let plain = dir.join("drawing.svg");
+        std::fs::copy(&path, &plain).unwrap();
+        assert_eq!(Copied::open(&plain).unwrap().offered_bytes().unwrap(), svg);
+        // One that won't unpack offers nothing as SVG, so copy leaves that type out.
+        let broken = dir.join("broken.svgz");
+        std::fs::write(&broken, [0x1f, 0x8b, 8, 0, 1, 2, 3]).unwrap();
+        assert!(Copied::open(&broken).unwrap().offered_bytes().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
