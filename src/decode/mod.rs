@@ -238,7 +238,9 @@ fn decode_jpeg(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&
             // It holds every coefficient at full size, so the whole picture must fit.
             pixels::check_size(head.width, head.height)?;
             let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(&data));
-            d.set_max_decoding_buffer_size(pixels::MAX_BYTES as usize);
+            // Its coefficient buffers take 2 bytes a sample for each of up to 4
+            // components, so its own cap allows that much for a picture at the limit.
+            d.set_max_decoding_buffer_size(pixels::MAX_PIXELS as usize * 2 * 4);
             d.read_info().map_err(|e| format!("broken JPEG ({e})"))?;
             let _ = d.scale(target.0.min(u16::MAX as u32) as u16, target.1.min(u16::MAX as u32) as u16);
             let raw = d.decode().map_err(|e| format!("broken JPEG ({e})"))?;

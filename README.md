@@ -37,7 +37,7 @@ libheif applies the file's own rotation and mirroring, which HEIF uses in place 
 
 Any picture up to 268 megapixels (2^28 pixels, 1 GiB decoded) opens at full size. A
 file that claims more is shown at screen size where its format allows that without
-holding the whole picture (baseline JPEG, PNG); zooming in then enlarges the screen
+holding the whole picture (baseline JPEG, PNG that isn't interlaced); zooming in then enlarges the screen
 copy and says why, and copying offers only the file itself.
 
 ## How it's fast
