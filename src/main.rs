@@ -1,4 +1,4 @@
-//! aliasview: aliasOS's picture viewer.
+//! Alias View: aliasOS's picture viewer.
 //!
 //! Startup is the point: the first picture is read on its own thread while the Wayland
 //! connection comes up, and once its size is known the window opens around it. A JPEG
@@ -38,7 +38,7 @@ use crate::args::{Command, Opening};
 use crate::decode::{Info, Want};
 use crate::loader::{Done, Job, Kind, Loader};
 
-pub const APP_ID: &str = "com.aliasproject.Aliasview";
+pub const APP_ID: &str = "com.aliasproject.view";
 /// The smallest window, in logical pixels: room for the key list.
 const MIN_SIZE: (f64, f64) = (560.0, 420.0);
 /// The share of the screen a window may take at most.
@@ -82,13 +82,13 @@ fn main() {
             0
         }
         Ok(Command::Version) => {
-            println!("aliasview {}", env!("CARGO_PKG_VERSION"));
+            println!("alias-view {}", env!("CARGO_PKG_VERSION"));
             0
         }
         Ok(Command::HeadlessDecode { file, size, full, thumbnail }) => headless(&file, size, full, thumbnail),
         Ok(Command::View(o)) => run(o),
         Err(msg) => {
-            eprintln!("aliasview: {}", msg.trim_end());
+            eprintln!("alias-view: {}", msg.trim_end());
             2
         }
     };
@@ -96,7 +96,7 @@ fn main() {
 }
 
 fn threads() -> usize {
-    if let Some(n) = std::env::var("ALIASVIEW_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0) {
+    if let Some(n) = std::env::var("ALIAS_VIEW_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0) {
         return n;
     }
     // Past 16 threads a decode gets barely faster here and costs more CPU: the extra
@@ -147,7 +147,7 @@ fn headless(file: &std::path::Path, size: Option<(u32, u32)>, full: bool, thumbn
             0
         }
         Err(e) => {
-            eprintln!("aliasview: can't decode {}: {e}", file.display());
+            eprintln!("alias-view: can't decode {}: {e}", file.display());
             1
         }
     }
@@ -161,7 +161,7 @@ fn memory() -> (u64, u64) {
 }
 
 fn run(o: Opening) -> i32 {
-    let stamp = std::env::var_os("ALIASVIEW_STAMP").is_some();
+    let stamp = std::env::var_os("ALIAS_VIEW_STAMP").is_some();
     let _ = START_MS.set(monotonic_ns() as f64 / 1e6);
     let threads = threads();
     let first = o.files[o.start].clone();
@@ -175,7 +175,7 @@ fn run(o: Opening) -> i32 {
     let asked: Arc<Mutex<Want>> = Arc::new(Mutex::new(Want::Fit(1920, 1080)));
     {
         let (done, asked, first) = (loader.sender(), asked.clone(), first.clone());
-        let _ = std::thread::Builder::new().name("aliasview-first".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("alias-view-open".into()).spawn(move || {
             let result = decode::decode_with(&first, threads, |info| {
                 let _ = info_tx.send(info.clone());
                 let w = box_rx.recv().unwrap_or(Want::Fit(1920, 1080));
@@ -195,7 +195,7 @@ fn run(o: Opening) -> i32 {
     let mut wl = match wl::Wl::connect() {
         Ok(w) => w,
         Err(e) => {
-            eprintln!("aliasview: {e}");
+            eprintln!("alias-view: {e}");
             return 1;
         }
     };
@@ -228,7 +228,7 @@ fn run(o: Opening) -> i32 {
 
     loop {
         if let Err(e) = wl.queue.dispatch_pending(&mut wl.state) {
-            eprintln!("aliasview: Wayland: {e}");
+            eprintln!("alias-view: Wayland: {e}");
             return 1;
         }
         while let Some(ev) = wl.state.inputs.pop_front() {
@@ -295,7 +295,7 @@ fn run(o: Opening) -> i32 {
                 app.shown = true;
                 let _ = wl.conn.flush();
                 if stamp {
-                    eprintln!("aliasview: picture-monotonic-ns={}", monotonic_ns());
+                    eprintln!("alias-view: picture-monotonic-ns={}", monotonic_ns());
                 }
                 app.ask_neighbours();
             }
@@ -303,14 +303,14 @@ fn run(o: Opening) -> i32 {
                 first_frame = false;
                 let _ = wl.conn.flush();
                 if stamp {
-                    eprintln!("aliasview: first-frame-monotonic-ns={} picture={}", monotonic_ns(), app.current().is_some_and(|p| p.screen.is_some()));
+                    eprintln!("alias-view: first-frame-monotonic-ns={} picture={}", monotonic_ns(), app.current().is_some_and(|p| p.screen.is_some()));
                 }
                 // The window has mapped at the picture's size; from now on it can be resized.
                 wl.unfix_size(MIN_SIZE.0 as i32, MIN_SIZE.1 as i32);
                 if let Some(dir) = folder_of.take() {
                     let (tx, rx) = channel();
                     let include = first.clone();
-                    let _ = std::thread::Builder::new().name("aliasview-list".into()).spawn(move || {
+                    let _ = std::thread::Builder::new().name("alias-view-list".into()).spawn(move || {
                         let _ = tx.send(args::list_folder(&dir, Some(&include)));
                         wake::wake();
                     });
@@ -337,7 +337,7 @@ fn run(o: Opening) -> i32 {
             Ok(()) => false,
             Err(wayland_client::backend::WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => true,
             Err(e) => {
-                eprintln!("aliasview: lost the Wayland connection: {e}");
+                eprintln!("alias-view: lost the Wayland connection: {e}");
                 return 1;
             }
         };
@@ -367,7 +367,7 @@ fn run(o: Opening) -> i32 {
             if let Err(e) = guard.read()
                 && !matches!(&e, wayland_client::backend::WaylandError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
             {
-                eprintln!("aliasview: reading from the compositor failed: {e}");
+                eprintln!("alias-view: reading from the compositor failed: {e}");
                 return 1;
             }
         } else {
@@ -382,11 +382,11 @@ fn run(o: Opening) -> i32 {
     }
 }
 
-/// With `ALIASVIEW_STAMP` set, says how far startup has got and the CPU spent so far.
+/// With `ALIAS_VIEW_STAMP` set, says how far startup has got and the CPU spent so far.
 fn mark(on: bool, what: &str) {
     if on {
         let cpu = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
-        eprintln!("aliasview: {what} at {:.1} ms wall, {:.1} ms cpu", monotonic_ns() as f64 / 1e6 - START_MS.get().copied().unwrap_or(0.0), cpu.tv_sec as f64 * 1000.0 + cpu.tv_nsec as f64 / 1e6);
+        eprintln!("alias-view: {what} at {:.1} ms wall, {:.1} ms cpu", monotonic_ns() as f64 / 1e6 - START_MS.get().copied().unwrap_or(0.0), cpu.tv_sec as f64 * 1000.0 + cpu.tv_nsec as f64 / 1e6);
     }
 }
 

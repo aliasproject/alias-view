@@ -55,7 +55,7 @@ fn delay_of(ms: u32) -> Duration {
 
 fn spawn<S: Send + 'static>(mut source: S, mut step: impl FnMut(&mut S) -> Option<Frame> + Send + 'static) -> Receiver<Frame> {
     let (tx, rx): (SyncSender<Frame>, Receiver<Frame>) = sync_channel(1);
-    let _ = std::thread::Builder::new().name("aliasview-anim".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("alias-view-anim".into()).spawn(move || {
         while let Some(f) = step(&mut source) {
             if tx.send(f).is_err() {
                 return;

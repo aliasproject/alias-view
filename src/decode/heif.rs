@@ -6,7 +6,7 @@
 //! turned into RGB a row at a time while it's shrunk. Asking libheif for RGB instead
 //! would make a second full-size copy, 96 MB for 24 MP, just to throw most of it away.
 //!
-//! The decoding runs in a helper process, `aliasview --decode-helper`. libheif and its
+//! The decoding runs in a helper process, `alias-view --decode-helper`. libheif and its
 //! codecs leave tens of megabytes in the C allocator's free lists after a big picture,
 //! which a process can't hand back without unsafe calls into the C library. A helper
 //! gives it all back when it exits, and a crash in a C codec on a hostile file ends
@@ -54,7 +54,7 @@ pub fn decode(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
 }
 
 /// This program, to start again as the helper. After a package upgrade replaces the
-/// running file, `current_exe` names ".../aliasview (deleted)", which can't be started:
+/// running file, `current_exe` names ".../alias-view (deleted)", which can't be started:
 /// the new file at the same path is used then. Without one, `/proc/self/exe` still
 /// reaches the running file itself.
 fn own_exe() -> std::io::Result<PathBuf> {
@@ -129,7 +129,7 @@ fn watch(child: &Child, deadline: Duration) -> Option<std::thread::JoinHandle<bo
     let pidfd = pidfd_open(Pid::from_child(child), PidfdFlags::empty()).ok()?;
     let until = Instant::now() + deadline;
     std::thread::Builder::new()
-        .name("aliasview-heif-watch".into())
+        .name("alias-view-heif".into())
         .spawn(move || {
             loop {
                 let left = until.saturating_duration_since(Instant::now());
@@ -272,7 +272,7 @@ fn decode_here(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want, t
             }
         })
     } else {
-        return Err(format!("{name} in a layout aliasview can't read"));
+        return Err(format!("{name} in a layout Alias View can't read"));
     };
     pixels::area_from(row.as_ref(), iw, ih, (0.0, 0.0, iw as f64, ih as f64), &mut out.px, target.0, target.1, threads);
     drop(row);
@@ -358,12 +358,12 @@ mod tests {
 
     #[test]
     fn after_an_upgrade_the_helper_starts_from_the_new_file() {
-        let dir = std::env::temp_dir().join(format!("aliasview-exe-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("alias-view-exe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("aliasview");
+        let exe = dir.join("alias-view");
         std::fs::write(&exe, b"new").unwrap();
         let running = Path::new("/proc/self/exe");
-        assert_eq!(undeleted(dir.join("aliasview (deleted)"), running), exe);
+        assert_eq!(undeleted(dir.join("alias-view (deleted)"), running), exe);
         assert_eq!(undeleted(exe.clone(), running), exe);
         // Removed and not replaced: the running file itself.
         assert_eq!(undeleted(dir.join("gone (deleted)"), running), running);

@@ -191,7 +191,7 @@ mod tests {
     const SAMPLE: &str = "# comment with = \"#000000\"\naccent = \"#5E92C6\"\nforeground = \"#C5CED6\"\nbackground = \"#0B111A\"\ncolor1 = \"#C25F54\"\n";
 
     fn scratch() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("aliasview-theme-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let d = std::env::temp_dir().join(format!("alias-view-theme-{}-{:?}", std::process::id(), std::thread::current().id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

@@ -3,7 +3,7 @@
 
 Makes one 6000x4000 picture per format in .bench/24mp (once; they're kept), the JPEG
 exactly as the brief says (`magick -size 6000x4000 plasma:fractal -quality 92`) and the
-rest converted from it, HEIC with heif-enc. Then runs `aliasview --headless-decode` on
+rest converted from it, HEIC with heif-enc. Then runs `alias-view --headless-decode` on
 each at the size a window on a 1920x1080 screen uses, at full size, and as a 256 px
 thumbnail, three times each, and reports the median time and the worst memory. Peak
 memory counts a decoding helper process too, for HEIC and AVIF.
@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.join(ROOT, "target/release/aliasview")
+BIN = os.path.join(ROOT, "target/release/alias-view")
 DIR = os.path.join(ROOT, ".bench/24mp")
 RUNS = 3
 

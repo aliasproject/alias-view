@@ -57,7 +57,7 @@ def proc_rss_kb(pid):
 
 
 def one(cmd, sock):
-    env = dict(os.environ, ALIASVIEW_STAMP="1")
+    env = dict(os.environ, ALIAS_VIEW_STAMP="1")
     t0 = time.monotonic()
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
     shown = None
@@ -104,7 +104,7 @@ def main():
                 rows.append(one(template.replace("{}", path).split(), sock))
                 time.sleep(0.3)
             results.append({"viewer": name, "file": fname, "runs": rows})
-    print(f"{'viewer':<10} {'picture':<8} {'window shown (ms)':<26} {'RSS after 1 s (MB)':<22} {'CPU first second (s)':<24} picture drawn (ms, aliasview's own stamp)")
+    print(f"{'viewer':<10} {'picture':<8} {'window shown (ms)':<26} {'RSS after 1 s (MB)':<22} {'CPU first second (s)':<24} picture drawn (ms, Alias View's own stamp)")
     for r in results:
         shown = [x["shown_ms"] for x in r["runs"]]
         rss = [x["rss_kb"] / 1024 for x in r["runs"]]

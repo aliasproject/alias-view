@@ -491,7 +491,7 @@ impl State {
         if size > i32::MAX as usize {
             return None;
         }
-        let fd = memfd_create("aliasview", MemfdFlags::CLOEXEC).ok()?;
+        let fd = memfd_create("alias-view", MemfdFlags::CLOEXEC).ok()?;
         ftruncate(&fd, size as u64).ok()?;
         let pool = self.shm.as_ref()?.create_pool(fd.as_fd(), size as i32, qh, ());
         let id = self.next_buffer_id;
@@ -879,7 +879,7 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for State {
                 let Some(make) = s.offer.as_ref().and_then(|o| o.mimes.iter().find(|(m, _)| *m == mime_type).map(|(_, d)| d.clone())) else { return };
                 // A separate thread: making the data takes time, and a reader that stalls
                 // mustn't stall the window.
-                let _ = std::thread::Builder::new().name("aliasview-clip".into()).spawn(move || {
+                let _ = std::thread::Builder::new().name("alias-view-clip".into()).spawn(move || {
                     if let Some(data) = make() {
                         let mut f = File::from(fd);
                         let _ = std::io::Write::write_all(&mut f, &data);

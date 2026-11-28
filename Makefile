@@ -1,6 +1,6 @@
 PREFIX ?= /usr/local
 DESTDIR ?=
-BIN := target/release/aliasview
+BIN := target/release/alias-view
 
 .PHONY: all check benchmark startup install uninstall clean
 
@@ -23,16 +23,16 @@ startup: $(BIN)
 	bench/startup.sh
 
 install: $(BIN)
-	install -Dm755 $(BIN) $(DESTDIR)$(PREFIX)/bin/aliasview
-	install -Dm644 packaging/com.aliasproject.Aliasview.desktop $(DESTDIR)$(PREFIX)/share/applications/com.aliasproject.Aliasview.desktop
-	install -Dm644 packaging/icons/com.aliasproject.Aliasview.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/com.aliasproject.Aliasview.svg
-	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/aliasview/LICENSE
+	install -Dm755 $(BIN) $(DESTDIR)$(PREFIX)/bin/alias-view
+	install -Dm644 packaging/com.aliasproject.view.desktop $(DESTDIR)$(PREFIX)/share/applications/com.aliasproject.view.desktop
+	install -Dm644 packaging/icons/com.aliasproject.view.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/com.aliasproject.view.svg
+	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/alias-view/LICENSE
 
 uninstall:
-	rm -f $(DESTDIR)$(PREFIX)/bin/aliasview \
-		$(DESTDIR)$(PREFIX)/share/applications/com.aliasproject.Aliasview.desktop \
-		$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/com.aliasproject.Aliasview.svg \
-		$(DESTDIR)$(PREFIX)/share/licenses/aliasview/LICENSE
+	rm -f $(DESTDIR)$(PREFIX)/bin/alias-view \
+		$(DESTDIR)$(PREFIX)/share/applications/com.aliasproject.view.desktop \
+		$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/com.aliasproject.view.svg \
+		$(DESTDIR)$(PREFIX)/share/licenses/alias-view/LICENSE
 
 clean:
 	cargo clean

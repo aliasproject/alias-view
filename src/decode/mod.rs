@@ -139,7 +139,7 @@ fn decode_as(path: &Path, name: &str, threads: usize, want: impl FnOnce(&Info) -
     let bytes = file.metadata().map_err(|e| describe(&e))?.len();
     let mut head = [0u8; 64];
     let n = read_up_to(&mut file, &mut head).map_err(|e| describe(&e))?;
-    let format = Format::sniff(&head[..n], name).ok_or("not a picture aliasview knows")?;
+    let format = Format::sniff(&head[..n], name).ok_or("not a picture Alias View knows")?;
     drop(file);
     let mut info = Info { format: Some(format), bytes, ..Default::default() };
     let mut d = match format {
@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn a_huge_declared_size_is_an_error_at_full_size_and_fine_on_screen() {
-        let dir = std::env::temp_dir().join(format!("aliasview-huge-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("alias-view-huge-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for grey in [true, false] {
             let path = dir.join(if grey { "grey.jpg" } else { "rgb.jpg" });
