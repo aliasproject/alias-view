@@ -424,12 +424,12 @@ const UI_CACHE: &str = "ui-font-monospace";
 
 /// A font fontconfig chose last time, kept in the cache folder under `name`.
 pub fn cached_font(cache_home: &Path, name: &str) -> Option<(PathBuf, u32)> {
-    let text = std::fs::read_to_string(cache_home.join("aliasview").join(name)).ok()?;
+    let text = std::fs::read_to_string(cache_home.join("alias-view").join(name)).ok()?;
     parse_fc_match(&text).filter(|(path, _)| path.is_file())
 }
 
 pub fn store_font(cache_home: &Path, name: &str, found: &(PathBuf, u32)) {
-    let dir = cache_home.join("aliasview");
+    let dir = cache_home.join("alias-view");
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(dir.join(name), format!("{}\t{}", found.0.display(), found.1));
 }
@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn bad_font_files_are_refused() {
         let mut t = Text::new(14.0, false);
-        assert!(!t.add_font(Path::new("/nonexistent/aliasview.ttf"), 0));
+        assert!(!t.add_font(Path::new("/nonexistent/alias-view.ttf"), 0));
         assert!(!t.add_font(Path::new("/proc/self/cmdline"), 0));
     }
 

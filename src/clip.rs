@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn a_paste_after_delete_or_rename_still_has_the_picture() {
-        let dir = std::env::temp_dir().join(format!("aliasview-clip-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("alias-view-clip-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Trash")).unwrap();
         // An SVG whose tag is past the bytes sniffed, so only its name says what it is.
@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn a_copied_svg_still_finds_the_files_it_links() {
-        let dir = std::env::temp_dir().join(format!("aliasview-clip-link-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("alias-view-clip-link-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("part.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"20\"><rect width=\"30\" height=\"20\" fill=\"#ff0000\"/></svg>").unwrap();

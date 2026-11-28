@@ -1,12 +1,12 @@
-# aliasview
+# Alias View
 
 aliasOS's picture viewer. It replaces `imv` as the default for pictures; video and
 audio stay with `mpv`. Rust, drawn on the CPU straight onto Wayland with no toolkit, in
 the style of [Gannet](../gannet), aliasOS's file manager.
 
-    aliasview FILE...     # those pictures, in that order
-    aliasview FILE        # that picture, then the rest of its folder
-    aliasview FOLDER      # the folder, from its first picture
+    alias-view FILE...     # those pictures, in that order
+    alias-view FILE        # that picture, then the rest of its folder
+    alias-view FOLDER      # the folder, from its first picture
 
 The window floats, sized to the picture within 80% of the screen, and its first frame
 already has the picture in it.
@@ -46,7 +46,7 @@ Measured with `make startup` in a headless sway (1920x1080, pixman), three runs 
 the brief's 24 MP plasma JPEG and its HEIC conversion. "Window shown" is spawn to sway
 listing the window, which it does on the first committed buffer.
 
-| Case | imv 5.0.1 | mpv 0.42 | aliasview | Target |
+| Case | imv 5.0.1 | mpv 0.42 | Alias View | Target |
 | --- | --- | --- | --- | --- |
 | JPEG: window shown, picture drawn | 43-87 ms | 242-253 ms | 21-24 ms | <= 50 ms |
 | JPEG: RSS after 1 s | 369-377 MB | 284-295 MB | 21.4-21.8 MB | <= 60 MB |
@@ -78,7 +78,7 @@ after 1 s, and 0.33 s of CPU, most of it decoding the two neighbours.
 - **Nothing runs when nothing changes.** No timers, no polling: the loop sleeps in
   `poll` with no timeout. Animations use one deadline, only while playing and while the
   compositor is showing frames. Text and fonts load only when an overlay first opens.
-- **HEIC and AVIF decode in a helper process** (`aliasview --decode-helper`), with the
+- **HEIC and AVIF decode in a helper process** (`alias-view --decode-helper`), with the
   codec's own threads, and come back as YCbCr converted and shrunk a row at a time.
   libheif leaves tens of megabytes in the C allocator after a big picture; the helper
   gives it all back when it exits. A crash in libheif or its codecs ends the helper,

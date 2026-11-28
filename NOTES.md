@@ -2,7 +2,7 @@
 
 ## Placeholder
 
-- **The icon is a placeholder.** `packaging/icons/com.aliasproject.Aliasview.svg` is a
+- **The icon is a placeholder.** `packaging/icons/com.aliasproject.view.svg` is a
   framed landscape in Gannet's icon colours, drawn to have something installed. It needs
   the real one.
 
@@ -12,8 +12,8 @@
   1920x1080 on pixman, the brief's 24 MP JPEG (`magick -size 6000x4000 plasma:fractal
   -quality 92`) and its `heif-enc` conversion, each viewer three times, each picture
   alone in its folder. "Window shown" is spawn to sway's tree listing the window (sway
-  lists it on the first committed buffer); aliasview also stamps that moment itself
-  with `ALIASVIEW_STAMP=1`, and says whether the picture was in that frame. RSS is
+  lists it on the first committed buffer); Alias View also stamps that moment itself
+  with `ALIAS_VIEW_STAMP=1`, and says whether the picture was in that frame. RSS is
   VmRSS at 1 s; CPU is user plus system from `wait4` after a kill at 1 s, so it counts
   every thread and the HEIC helper.
 - The idle check (`bench/idle.py`) counts every thread's trips onto a CPU over 5 s,
@@ -26,14 +26,14 @@
 1. **Floating on Hyprland.** The window asks to float the way xdg-shell allows: it maps
    with its minimum and maximum size equal, which sway and Hyprland read as "float
    this", and lifts the limit right after. A window rule in aliasOS
-   (`float` and `center` for `com.aliasproject.Aliasview`) would make it certain. Add one?
+   (`float` and `center` for `com.aliasproject.view`) would make it certain. Add one?
 2. **Wrap around at the ends?** Next on the last picture (and Previous on the first)
    stays put and says "This is the last picture". imv wraps. Which do you want?
 3. **The window keeps its size between pictures.** It opens sized to the first picture
    and stays that size; later pictures fit inside it. Resizing per picture makes the
    window jump around. Keep it?
 4. **Live theme changes.** Gannet watches the theme folder and recolours when
-   `aliasos-theme-apply` runs; aliasview reads the theme when it starts. Watch it too?
+   `aliasos-theme-apply` runs; Alias View reads the theme when it starts. Watch it too?
 5. **Trash on other disks.** As the brief says, Delete uses the home Trash only. A file on
    another disk (a USB stick) isn't moved and the viewer says why. Gannet's
    `$topdir/.Trash-$uid` handling could be borrowed if you want those too.
@@ -61,6 +61,6 @@
     EXIF's tag is to be ignored, and libheif applies them. A file whose EXIF says
     otherwise shows as HEIF says. Fine?
 13. **A design token file?** The house rule is one `design/tokens.json` per app with a
-    generator. aliasview's colours come from the aliasOS theme at run time, as Gannet's
+    generator. Alias View's colours come from the aliasOS theme at run time, as Gannet's
     do, and its few sizes are constants in `src/ui.rs`. Gannet has no token file either.
     Add one for both, or leave it while the colours are the theme's?

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Idle check: once the picture is up and nothing happens, aliasview should not run at
+"""Idle check: once the picture is up and nothing happens, Alias View should not run at
 all. Starts it, waits for it to settle, then counts every thread's trips onto a CPU
 (the third field of /proc/PID/task/TID/schedstat) and CPU time over the next seconds.
 
@@ -12,7 +12,7 @@ import time
 
 pic = sys.argv[1]
 secs = float(sys.argv[2]) if len(sys.argv) > 2 else 5.0
-p = subprocess.Popen(["/w/aliasview", pic], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+p = subprocess.Popen(["/w/alias-view", pic], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(2.0)
 
 
