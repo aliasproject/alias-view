@@ -158,6 +158,21 @@ impl App {
         format!("{} ({} of {})", self.name(), self.cur + 1, self.files.len())
     }
 
+    /// The theme changed: draw everything again in its colours.
+    pub fn set_colors(&mut self, colors: Colors) {
+        if colors == self.colors {
+            return;
+        }
+        if let Some(t) = &mut self.text
+            && colors.dark != self.colors.dark
+        {
+            t.set_contrast(colors.dark);
+        }
+        self.colors = colors;
+        self.all();
+        self.redraw_overlays();
+    }
+
     fn all(&mut self) {
         self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
         self.drawn = None;

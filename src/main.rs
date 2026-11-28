@@ -26,6 +26,7 @@ mod view;
 mod wake;
 mod wl;
 
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -190,7 +191,8 @@ fn run(o: Opening) -> i32 {
         });
     }
 
-    let colors = theme::load(&theme::Paths::from_env());
+    let theme_paths = theme::Paths::from_env();
+    let colors = theme::load(&theme_paths);
     mark(stamp, "theme read");
     let mut wl = match wl::Wl::connect() {
         Ok(w) => w,
@@ -224,6 +226,11 @@ fn run(o: Opening) -> i32 {
     let mut a11y: Option<a11y::A11y> = None;
     let mut first_frame = true;
     let mut configured_at: Option<Instant> = None;
+    // Recolours when aliasOS's theme changes. Started after the first frame, as nothing
+    // before it needs it.
+    let mut theme_paths = Some(theme_paths);
+    let mut theme_watch: Option<theme::Watch> = None;
+    let mut theme_due: Option<Instant> = None;
     mark(stamp, "window opened");
 
     loop {
@@ -264,6 +271,12 @@ fn run(o: Opening) -> i32 {
             }
         }
         let now = Instant::now();
+        if theme_due.is_some_and(|t| t <= now) {
+            theme_due = None;
+            if let Some(c) = theme_watch.as_ref().and_then(|w| theme::reload(w.paths())) {
+                app.set_colors(c);
+            }
+        }
         app.expire(now);
         if wl.can_paint() {
             app.animate(now);
@@ -319,6 +332,7 @@ fn run(o: Opening) -> i32 {
                 mark(stamp, "first frame sent");
                 // With no session bus there's no screen reader to talk to, and AccessKit's
                 // helper threads would only wake now and then to find that out.
+                theme_watch = theme_paths.take().and_then(|p| theme::Watch::new(p).ok());
                 if a11y::session_bus_exists() {
                     a11y = Some(a11y::A11y::start(app.snapshot_tree(), app.focused));
                 }
@@ -344,7 +358,7 @@ fn run(o: Opening) -> i32 {
         let Some(guard) = wl.queue.prepare_read() else { continue };
         let first_deadline = if waiting_for_first { configured_at.map(|t| t + FIRST_FRAME_WAIT) } else { None };
         // With nothing due this waits forever: an idle viewer has no timers.
-        let deadline = [app.next_deadline(wl.can_paint() || !wl.state.configured), first_deadline].into_iter().flatten().min();
+        let deadline = [app.next_deadline(wl.can_paint() || !wl.state.configured), first_deadline, theme_due].into_iter().flatten().min();
         let timeout = deadline.map(|t| {
             let d = t.saturating_duration_since(Instant::now());
             Timespec { tv_sec: d.as_secs() as _, tv_nsec: d.subsec_nanos() as _ }
@@ -357,11 +371,16 @@ fn run(o: Opening) -> i32 {
             fds.push(PollFd::from_borrowed_fd(f, PollFlags::IN));
             fds.len() - 1
         });
+        let theme_at = theme_watch.as_ref().map(|w| {
+            fds.push(PollFd::from_borrowed_fd(w.as_fd(), PollFlags::IN));
+            fds.len() - 1
+        });
         let _ = poll(&mut fds, timeout.as_ref());
         let ready = |i: usize| fds[i].revents().intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP);
         let wl_ready = ready(0);
         let hup = fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR);
         let repeat_ready = repeat_at.is_some_and(ready);
+        let theme_ready = theme_at.is_some_and(ready);
         drop(fds);
         if wl_ready {
             if let Err(e) = guard.read()
@@ -378,6 +397,10 @@ fn run(o: Opening) -> i32 {
         }
         if repeat_ready {
             wl.on_repeat_timer();
+        }
+        if theme_ready && theme_watch.as_mut().is_some_and(theme::Watch::changed) {
+            // A swap deletes then moves; a short wait lets it finish.
+            theme_due = Some(Instant::now() + Duration::from_millis(15));
         }
     }
 }
