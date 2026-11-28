@@ -41,12 +41,13 @@ c=lambda t,d: struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d))
 raw=b"".join(b"\0"+b"\xff\x80\x00"*40 for _ in range(40))
 sys.stdout.buffer.write(b"\x89PNG\r\n\x1a\n"+c(b"IHDR",struct.pack(">IIBBBBB",40,40,8,2,0,0,0))+c(b"IDAT",zlib.compress(raw))+c(b"IEND",b""))' > /w/small.png
 /w/alias-view /w/small.png 2>/dev/null & P=$!
-sleep 1; grim /w/theme-before.png
+sleep 1; grim /w/theme-before.png || true
 mkdir -p $T/next-theme
 printf 'background = "#F4F1EA"\nforeground = "#1F2328"\naccent = "#2F6FEB"\nmode = "light"\n' > $T/next-theme/colors.toml
 rm -rf $T/theme && mv $T/next-theme $T/theme
-sleep 0.5; grim /w/theme-after.png
-kill $P; wait $P 2>/dev/null || true
+sleep 0.5; grim /w/theme-after.png || true
+kill $P 2>/dev/null || echo "alias-view had already exited before the theme swap"
+wait $P 2>/dev/null || true
 if [ ! -s /w/theme-before.png ] || [ ! -s /w/theme-after.png ]; then echo "theme swap: no screenshots, not checked"
 elif cmp -s /w/theme-before.png /w/theme-after.png; then echo "theme swap: NOT recoloured"
 else echo "theme swap: recoloured"; fi

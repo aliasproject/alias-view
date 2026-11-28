@@ -421,7 +421,7 @@ fn decode_jxl(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
 /// taking the viewer's memory. Real SVGs are far smaller.
 const MAX_SVGZ: u64 = 64 << 20;
 
-fn unpack_svgz(data: &[u8]) -> Result<Vec<u8>, String> {
+pub fn unpack_svgz(data: &[u8]) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut out = Vec::with_capacity(data.len().saturating_mul(4).min(MAX_SVGZ as usize));
     flate2::read::GzDecoder::new(data).take(MAX_SVGZ + 1).read_to_end(&mut out).map_err(|e| format!("broken SVG ({e})"))?;

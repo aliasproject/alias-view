@@ -58,6 +58,13 @@ impl Copied {
         }
     }
 
+    /// What to offer as the file's own type. An .svgz is offered unpacked, as the
+    /// `image/svg+xml` a paste expects.
+    pub fn offered_bytes(&self) -> Option<Vec<u8>> {
+        let b = self.bytes()?;
+        if b.starts_with(&[0x1f, 0x8b]) && self.name.to_ascii_lowercase().ends_with(".svgz") { decode::unpack_svgz(&b).ok() } else { Some(b) }
+    }
+
     /// The picture at full size as a PNG file's bytes. Decoded from its path while that
     /// still names the copied file, so an SVG finds the files it links beside it and the
     /// HEIC helper sees the extension. Once the file has moved or gone, decoded through
@@ -110,6 +117,19 @@ pub fn encode_png(p: &pixels::Pixels) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copied_svgz_is_offered_as_svg() {
+        let dir = std::env::temp_dir().join(format!("alias-view-clip-svgz-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("logo.svgz");
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>";
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut enc, svg).unwrap();
+        std::fs::write(&path, enc.finish().unwrap()).unwrap();
+        assert_eq!(Copied::open(&path).unwrap().offered_bytes().unwrap(), svg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_file_is_offered_as_a_file_uri() {

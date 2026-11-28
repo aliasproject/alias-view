@@ -423,7 +423,17 @@ impl App {
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now() + TOAST_FOR));
+        let msg = msg.into();
+        let until = Instant::now() + TOAST_FOR;
+        // The same message again, as a held key at the end sends it: keep it up longer,
+        // without drawing it again or telling the screen reader again.
+        if let Some((shown, t)) = &mut self.toast
+            && *shown == msg
+        {
+            *t = until;
+            return;
+        }
+        self.toast = Some((msg, until));
         self.redraw_overlays();
         self.a11y_dirty = true;
     }
@@ -854,7 +864,7 @@ impl App {
         let format = self.current().and_then(|p| p.info.as_ref()).and_then(|i| i.format);
         if let Some(mime) = format.and_then(crate::clip::mime_of).filter(|m| *m != "image/png" || whole.is_err()) {
             let c3 = copied.clone();
-            mimes.push((mime.to_string(), Arc::new(move || c3.bytes().map(Arc::new))));
+            mimes.push((mime.to_string(), Arc::new(move || c3.offered_bytes().map(Arc::new))));
         }
         // And the file itself, last, for pasting into a file manager. Targets that want a
         // picture take one of the picture types first. Past the size limit in a type
@@ -1284,6 +1294,13 @@ mod tests {
         assert_eq!((a.cur, toast(&a).as_deref()), (0, Some("Back to the first picture")));
         // The last picture is the first one's neighbour, so going round doesn't wait.
         assert!(a.neighbours().contains(&2) && a.neighbours().contains(&1));
+        // Held there, the same toast is kept up, not drawn again each repeat.
+        a.toast = Some(("Back to the first picture".into(), Instant::now()));
+        a.step(-1, true);
+        a.damage = Rect::default();
+        a.a11y_dirty = false;
+        a.step(-1, true);
+        assert!(a.damage.is_empty() && !a.a11y_dirty, "a repeated toast redrew the window");
         let mut one = app(&["/nowhere/only.jpg"]);
         one.step(1, false);
         assert_eq!((one.cur, toast(&one).as_deref()), (0, Some("This is the only picture")), "one picture has nowhere to go");

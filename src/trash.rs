@@ -15,7 +15,11 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trashed {
+    /// The path the viewer's list had, so putting it back restores the same entry.
     pub original: PathBuf,
+    /// The same place with its folder resolved, as it was moved from: restoring goes
+    /// here, so a symlinked folder changed since can't send the file somewhere else.
+    pub back_to: PathBuf,
     pub file: PathBuf,
     pub info: PathBuf,
 }
@@ -60,8 +64,7 @@ pub fn trash(home: &Path, path: &Path) -> Result<Trashed, String> {
     let top = top_of_disk(&abs, dev);
     let mut t = trash_to(home, &abs, same_disk, top.as_deref(), rustix::process::getuid().as_raw())?;
     // The viewer's list keeps paths as it was given them, so putting the file back adds
-    // the same path it removed. The folder was only made absolute for the move and
-    // `Path=`; the viewer never changes its working folder, so this still names the file.
+    // the same path it removed. The move, `Path=` and the restore use the resolved one.
     t.original = path.to_path_buf();
     Ok(t)
 }
@@ -168,7 +171,7 @@ fn move_into(place: &Place, abs: &Path) -> Result<Trashed, Failure> {
         }
         drop(f);
         return match fs::rename(abs, &file) {
-            Ok(()) => Ok(Trashed { original: abs.to_path_buf(), file, info }),
+            Ok(()) => Ok(Trashed { original: abs.to_path_buf(), back_to: abs.to_path_buf(), file, info }),
             Err(e) => {
                 let _ = fs::remove_file(&info);
                 Err(Failure::Move(e))
@@ -184,16 +187,16 @@ fn move_into(place: &Place, abs: &Path) -> Result<Trashed, Failure> {
 pub fn restore(t: &Trashed) -> Result<(), String> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     use rustix::io::Errno;
-    let taken = || format!("{} is back already", t.original.display());
-    match renameat_with(CWD, &t.file, CWD, &t.original, RenameFlags::NOREPLACE) {
+    let taken = || format!("{} is back already", t.back_to.display());
+    match renameat_with(CWD, &t.file, CWD, &t.back_to, RenameFlags::NOREPLACE) {
         Ok(()) => {}
         Err(Errno::EXIST) => return Err(taken()),
         // A file system that can't refuse to replace: look first, the best there is.
         Err(Errno::INVAL) => {
-            if t.original.symlink_metadata().is_ok() {
+            if t.back_to.symlink_metadata().is_ok() {
                 return Err(taken());
             }
-            fs::rename(&t.file, &t.original).map_err(|e| format!("can't restore it: {e}"))?;
+            fs::rename(&t.file, &t.back_to).map_err(|e| format!("can't restore it: {e}"))?;
         }
         Err(e) => return Err(format!("can't restore it: {}", std::io::Error::from(e))),
     }
@@ -381,9 +384,15 @@ mod tests {
         fs::write(&given, b"x").unwrap();
         let t = trash(&d.join("Trash"), &given).unwrap();
         assert_eq!(t.original, given, "undo must put back the path the list had");
+        assert_eq!(t.back_to, fs::canonicalize(&real).unwrap().join("a.jpg"), "and restore to the folder it left");
         assert!(fs::read_to_string(&t.info).unwrap().contains(&format!("Path={}\n", encode_path(&fs::canonicalize(&real).unwrap().join("a.jpg")))));
+        // The link now points somewhere else: the file still goes back to its own folder.
+        let other = d.join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::remove_file(d.join("link")).unwrap();
+        std::os::unix::fs::symlink(&other, d.join("link")).unwrap();
         restore(&t).unwrap();
-        assert!(given.exists());
+        assert!(real.join("a.jpg").exists() && !other.join("a.jpg").exists());
         let _ = fs::remove_dir_all(&d);
     }
 
