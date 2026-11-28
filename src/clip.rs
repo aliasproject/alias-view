@@ -57,13 +57,22 @@ impl Copied {
         }
     }
 
-    /// The picture at full size as a PNG file's bytes. Decoded through `/proc`'s link to
-    /// the open file, which also works from the HEIC helper's process.
+    /// The picture at full size as a PNG file's bytes. Decoded from its path while that
+    /// still names the copied file, so an SVG finds the files it links beside it and the
+    /// HEIC helper sees the extension. Once the file has moved or gone, decoded through
+    /// `/proc`'s link to the open file, which also works from the HEIC helper's process.
     pub fn png(&self, threads: usize) -> Option<Vec<u8>> {
-        let link = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), self.file.as_raw_fd()));
-        let path = if link.exists() { link } else { self.path.clone() };
+        let path = if self.path_is_still_the_file() { self.path.clone() } else { PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), self.file.as_raw_fd())) };
         let d = decode::decode_named(&path, &self.name, Want::Full, threads).ok()?;
         encode_png(&d.pixels)
+    }
+
+    fn path_is_still_the_file(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(&self.path), self.file.metadata()) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
     }
 }
 
@@ -107,6 +116,26 @@ mod tests {
         let r = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
         assert_eq!((r.info().width, r.info().height), (30, 20));
         assert_eq!(c.bytes().unwrap(), svg.as_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copied_svg_still_finds_the_files_it_links() {
+        let dir = std::env::temp_dir().join(format!("aliasview-clip-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("part.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"20\"><rect width=\"30\" height=\"20\" fill=\"#ff0000\"/></svg>").unwrap();
+        let path = dir.join("drawing.svg");
+        std::fs::write(&path, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"20\"><image href=\"part.svg\" width=\"30\" height=\"20\"/></svg>").unwrap();
+        let c = Copied::open(&path).unwrap();
+        let png = c.png(2).expect("a PNG");
+        let mut r = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut buf = vec![0; r.output_buffer_size().unwrap()];
+        let info = r.next_frame(&mut buf).unwrap();
+        // The middle pixel is the linked picture's red, not see-through.
+        let bpp = info.line_size / info.width as usize;
+        let mid = 10 * info.line_size + 15 * bpp;
+        assert_eq!(&buf[mid..mid + 3], &[255, 0, 0], "the linked part.svg is drawn");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
