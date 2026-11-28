@@ -129,7 +129,7 @@ fn watch(child: &Child, deadline: Duration) -> Option<std::thread::JoinHandle<bo
     let pidfd = pidfd_open(Pid::from_child(child), PidfdFlags::empty()).ok()?;
     let until = Instant::now() + deadline;
     std::thread::Builder::new()
-        .name("alias-view-heif-watch".into())
+        .name("alias-view-heif".into())
         .spawn(move || {
             loop {
                 let left = until.saturating_duration_since(Instant::now());

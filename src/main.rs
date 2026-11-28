@@ -175,7 +175,7 @@ fn run(o: Opening) -> i32 {
     let asked: Arc<Mutex<Want>> = Arc::new(Mutex::new(Want::Fit(1920, 1080)));
     {
         let (done, asked, first) = (loader.sender(), asked.clone(), first.clone());
-        let _ = std::thread::Builder::new().name("alias-view-first".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("alias-view-open".into()).spawn(move || {
             let result = decode::decode_with(&first, threads, |info| {
                 let _ = info_tx.send(info.clone());
                 let w = box_rx.recv().unwrap_or(Want::Fit(1920, 1080));
