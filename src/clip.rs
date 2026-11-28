@@ -1,5 +1,6 @@
 //! What Ctrl+C puts on the clipboard: the picture as PNG, made at full size only when
-//! another program pastes it, and the file's own bytes for formats others take as is.
+//! another program pastes it, the file's own bytes for formats others take as is, and
+//! the file itself as a `text/uri-list`, which file managers such as Gannet paste.
 //!
 //! Both are read from the file opened at copy time, not from its path at paste time:
 //! Delete moves the file into the Trash and a rename moves it elsewhere, and either
@@ -57,6 +58,19 @@ impl Copied {
         }
     }
 
+    /// Whether the file is gzipped, as an .svgz (or an .svg saved gzipped) is.
+    pub fn is_gzip(&self) -> bool {
+        let mut head = [0u8; 2];
+        self.file.read_exact_at(&mut head, 0).is_ok() && head == [0x1f, 0x8b]
+    }
+
+    /// The file's bytes as its own type: a gzipped SVG unpacked, as the
+    /// `image/svg+xml` a paste expects, whatever its name. `None` if that fails.
+    pub fn offered_bytes(&self) -> Option<Vec<u8>> {
+        let b = self.bytes()?;
+        if b.starts_with(&[0x1f, 0x8b]) { decode::unpack_svgz(&b).ok() } else { Some(b) }
+    }
+
     /// The picture at full size as a PNG file's bytes. Decoded from its path while that
     /// still names the copied file, so an SVG finds the files it links beside it and the
     /// HEIC helper sees the extension. Once the file has moved or gone, decoded through
@@ -83,6 +97,14 @@ impl Copied {
     }
 }
 
+/// The file as a `text/uri-list`: one `file://` URI, ended with CRLF as RFC 2483 asks.
+/// It names the path at copy time, so it's the one offer a later Delete or rename
+/// leaves pointing at nothing.
+pub fn uri_list(path: &Path) -> Option<Vec<u8>> {
+    let abs = std::path::absolute(path).ok()?;
+    Some(format!("file://{}\r\n", crate::trash::encode_path(&abs)).into_bytes())
+}
+
 pub fn encode_png(p: &pixels::Pixels) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     {
@@ -101,6 +123,36 @@ pub fn encode_png(p: &pixels::Pixels) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copied_svgz_is_offered_as_svg() {
+        let dir = std::env::temp_dir().join(format!("alias-view-clip-svgz-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("logo.svgz");
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>";
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut enc, svg).unwrap();
+        std::fs::write(&path, enc.finish().unwrap()).unwrap();
+        let c = Copied::open(&path).unwrap();
+        assert!(c.is_gzip());
+        assert_eq!(c.offered_bytes().unwrap(), svg);
+        // Saved gzipped under a plain .svg name, it's unpacked all the same.
+        let plain = dir.join("drawing.svg");
+        std::fs::copy(&path, &plain).unwrap();
+        assert_eq!(Copied::open(&plain).unwrap().offered_bytes().unwrap(), svg);
+        // One that won't unpack offers nothing as SVG, so copy leaves that type out.
+        let broken = dir.join("broken.svgz");
+        std::fs::write(&broken, [0x1f, 0x8b, 8, 0, 1, 2, 3]).unwrap();
+        assert!(Copied::open(&broken).unwrap().offered_bytes().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_file_is_offered_as_a_file_uri() {
+        assert_eq!(uri_list(Path::new("/home/me/My Photos/été #2.jpg")).unwrap(), b"file:///home/me/My%20Photos/%C3%A9t%C3%A9%20%232.jpg\r\n");
+        let rel = String::from_utf8(uri_list(Path::new("a.jpg")).unwrap()).unwrap();
+        assert!(rel.starts_with("file:///") && rel.ends_with("/a.jpg\r\n"), "a relative path is made absolute: {rel}");
+    }
 
     #[test]
     fn a_paste_after_delete_or_rename_still_has_the_picture() {

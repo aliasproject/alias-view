@@ -3,7 +3,11 @@
 //! whatever `XDG_STATE_HOME` says. Anywhere else it's the GTK light or dark preference
 //! and a built-in palette.
 
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
+
+use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+use rustix::io::Errno;
 
 /// `0xRRGGBB`.
 pub type Rgb = u32;
@@ -145,6 +149,33 @@ impl Paths {
     fn current(&self) -> PathBuf {
         self.home.join(".local/state/aliasos/current")
     }
+
+    /// Whether this is aliasOS, which keeps its theme in the state folder. Elsewhere
+    /// the theme isn't watched at all: watching the nearest parent, as Gannet does,
+    /// would wake the viewer whenever another program writes to the state folder.
+    pub fn on_aliasos(&self) -> bool {
+        self.home.join(".local/state/aliasos").is_dir()
+    }
+
+    /// The deepest parts of the theme's path that exist, as Gannet watches them. The
+    /// `theme` folder gets replaced, and on a fresh system its parents may appear later.
+    /// Higher folders are only watched while nothing below them exists, because other
+    /// apps write to the state folder and each write would wake us.
+    fn watch_dirs(&self) -> Vec<PathBuf> {
+        let current = self.current();
+        let theme = current.join("theme");
+        if current.is_dir() {
+            let mut v = vec![current];
+            if theme.is_dir() {
+                v.push(theme);
+            }
+            return v;
+        }
+        match current.ancestors().skip(1).find(|p| p.is_dir()) {
+            Some(p) => vec![p.to_path_buf()],
+            None => Vec::new(),
+        }
+    }
 }
 
 /// Reads the theme: a few small file reads, cheap enough before the first frame.
@@ -162,6 +193,102 @@ fn read_aliasos(paths: &Paths) -> Option<Colors> {
         colors.dark = false;
     }
     Some(colors)
+}
+
+/// The colours after a change on disk: `Some` only for a complete aliasOS theme, and
+/// anything else means keep what's showing. `aliasos-theme-apply` deletes the theme
+/// folder file by file and then moves the new one in, so missing or partial files are
+/// normal for a moment, and the move fires another event.
+pub fn reload(paths: &Paths) -> Option<Colors> {
+    read_aliasos(paths)
+}
+
+/// Watches the theme's path with inotify, as Gannet does. Its fd goes in the main
+/// loop's poll set, so an unchanged theme costs nothing. Replaced folders are new
+/// inodes, so the watches are rebuilt on every change.
+pub struct Watch {
+    fd: OwnedFd,
+    paths: Paths,
+    wds: Vec<i32>,
+}
+
+impl Watch {
+    pub fn new(paths: Paths) -> rustix::io::Result<Self> {
+        let mut w = Self { fd: inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?, paths, wds: Vec::new() };
+        w.rearm();
+        Ok(w)
+    }
+
+    pub fn paths(&self) -> &Paths {
+        &self.paths
+    }
+
+    fn rearm(&mut self) {
+        // Add first, then look again: a folder created meanwhile needs watching too.
+        for _ in 0..4 {
+            let dirs = self.paths.watch_dirs();
+            self.set_dirs(&dirs);
+            if self.paths.watch_dirs() == dirs {
+                break;
+            }
+        }
+    }
+
+    fn set_dirs(&mut self, dirs: &[PathBuf]) {
+        let flags = WatchFlags::CREATE
+            | WatchFlags::DELETE
+            | WatchFlags::MOVED_FROM
+            | WatchFlags::MOVED_TO
+            | WatchFlags::CLOSE_WRITE
+            | WatchFlags::ATTRIB
+            | WatchFlags::DELETE_SELF
+            | WatchFlags::MOVE_SELF
+            | WatchFlags::ONLYDIR;
+        // The same inode gets the same watch back, and a replaced folder a new one.
+        // Adds come before removes so nothing goes unwatched.
+        let next: Vec<i32> = dirs.iter().filter_map(|d| inotify::add_watch(&self.fd, d, flags).ok()).collect();
+        for wd in std::mem::replace(&mut self.wds, next) {
+            if !self.wds.contains(&wd) {
+                let _ = inotify::remove_watch(&self.fd, wd);
+            }
+        }
+    }
+
+    /// Reads everything pending; true if anything changed. Removing a watch queues an
+    /// "ignored" event, which isn't a change.
+    fn drain(&self) -> bool {
+        let mut any = false;
+        let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 4096];
+        loop {
+            let mut reader = inotify::Reader::new(&self.fd, &mut buf);
+            match reader.next() {
+                Ok(ev) => {
+                    any |= !ev.events().contains(ReadFlags::IGNORED);
+                    while let Ok(ev) = reader.next() {
+                        any |= !ev.events().contains(ReadFlags::IGNORED);
+                    }
+                }
+                Err(Errno::INTR) => continue,
+                Err(_) => return any,
+            }
+        }
+    }
+
+    /// Call when the fd is readable. True if the theme should be read again. Rearming
+    /// happens before the read, so a change right after isn't missed.
+    pub fn changed(&mut self) -> bool {
+        let any = self.drain();
+        if any {
+            self.rearm();
+        }
+        any
+    }
+}
+
+impl AsFd for Watch {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
 }
 
 /// The GTK settings file, as Gannet reads it first.
@@ -195,6 +322,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    fn swap_theme(home: &Path, text: &str) {
+        let cur = home.join(".local/state/aliasos/current");
+        let next = cur.join("next-theme");
+        std::fs::create_dir_all(&next).unwrap();
+        std::fs::write(next.join("colors.toml"), text).unwrap();
+        let _ = std::fs::remove_dir_all(cur.join("theme"));
+        std::fs::rename(&next, cur.join("theme")).unwrap();
+    }
+
+    fn paths_in(home: &Path) -> Paths {
+        Paths { home: home.to_path_buf(), config_home: home.join(".config") }
+    }
+
+    #[test]
+    fn the_watch_notices_each_theme_swap_and_ignores_the_rest_of_the_state_folder() {
+        let home = scratch();
+        swap_theme(&home, SAMPLE);
+        let mut w = Watch::new(paths_in(&home)).unwrap();
+        assert!(!w.changed());
+        swap_theme(&home, "background = \"#111111\"\nforeground = \"#eeeeee\"\n");
+        assert!(w.changed());
+        assert_eq!(reload(w.paths()).unwrap().base, 0x111111);
+        // The watch must follow the new folder: an edit inside it counts too.
+        std::fs::write(home.join(".local/state/aliasos/current/theme/colors.toml"), "background = \"#333333\"\nforeground = \"#eeeeee\"\n").unwrap();
+        assert!(w.changed(), "an edit in the swapped-in folder was missed");
+        assert_eq!(reload(w.paths()).unwrap().base, 0x333333);
+        std::fs::create_dir_all(home.join(".local/state/other-app")).unwrap();
+        std::fs::write(home.join(".local/state/other-app/log"), "x").unwrap();
+        std::fs::write(home.join(".local/state/log"), "x").unwrap();
+        assert!(!w.changed(), "writes elsewhere in the state folder woke the viewer");
+        // Mid-swap the theme is missing: keep what's showing.
+        std::fs::remove_dir_all(home.join(".local/state/aliasos/current/theme")).unwrap();
+        assert!(w.changed());
+        assert!(reload(w.paths()).is_none());
+    }
+
+    #[test]
+    fn a_theme_appearing_later_is_noticed() {
+        let home = scratch();
+        let mut w = Watch::new(paths_in(&home)).unwrap();
+        std::fs::create_dir_all(home.join(".local/state")).unwrap();
+        assert!(w.changed());
+        std::fs::create_dir_all(home.join(".local/state/aliasos/current")).unwrap();
+        assert!(w.changed());
+        swap_theme(&home, SAMPLE);
+        assert!(w.changed());
+        assert_eq!(reload(w.paths()).unwrap().base, 0x0B111A);
     }
 
     #[test]

@@ -67,6 +67,7 @@ dependencies = [
  "accesskit_unix",
  "blocking",
  "bytemuck",
+ "flate2",
  "gif",
  "image",
  "image-webp",

@@ -158,6 +158,21 @@ impl App {
         format!("{} ({} of {})", self.name(), self.cur + 1, self.files.len())
     }
 
+    /// The theme changed: draw everything again in its colours.
+    pub fn set_colors(&mut self, colors: Colors) {
+        if colors == self.colors {
+            return;
+        }
+        if let Some(t) = &mut self.text
+            && colors.dark != self.colors.dark
+        {
+            t.set_contrast(colors.dark);
+        }
+        self.colors = colors;
+        self.all();
+        self.redraw_overlays();
+    }
+
     fn all(&mut self) {
         self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
         self.drawn = None;
@@ -226,7 +241,7 @@ impl App {
             return;
         }
         let bx = self.win;
-        for i in [self.cur + 1, self.cur.wrapping_sub(1)] {
+        for i in self.neighbours() {
             let Some(path) = self.files.get(i).cloned() else { continue };
             let e = self.pictures.entry(path.clone()).or_default();
             if e.screen.is_none() && e.error.is_none() && !e.asked {
@@ -236,9 +251,16 @@ impl App {
         }
     }
 
+    /// The pictures either side of the current one. Next and Previous go round at the
+    /// ends, so the first and last pictures are each other's neighbours.
+    fn neighbours(&self) -> [usize; 2] {
+        let n = self.files.len().max(1);
+        [(self.cur + 1) % n, (self.cur + n - 1) % n]
+    }
+
     /// Keeps the current picture and its neighbours, and nothing else.
     fn evict(&mut self) {
-        let keep: Vec<PathBuf> = [self.cur.wrapping_sub(1), self.cur, self.cur + 1].iter().filter_map(|&i| self.files.get(i).cloned()).collect();
+        let keep: Vec<PathBuf> = std::iter::once(self.cur).chain(self.neighbours()).filter_map(|i| self.files.get(i).cloned()).collect();
         self.pictures.retain(|p, _| keep.contains(p));
         let cur = self.path().map(|p| p.to_path_buf());
         for (p, e) in self.pictures.iter_mut() {
@@ -400,10 +422,24 @@ impl App {
         self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
     }
 
+    /// Shows a message, and tells the screen reader. Every press says it again, even
+    /// when the words are the same, so a second Ctrl+Z or wrap isn't met with silence.
     pub fn toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now() + TOAST_FOR));
         self.redraw_overlays();
         self.a11y_dirty = true;
+    }
+
+    /// A message from a held key: the same words again only keep it up longer, without
+    /// drawing it again or telling the screen reader on every repeat.
+    fn toast_held(&mut self, msg: &str) {
+        if let Some((shown, t)) = &mut self.toast
+            && shown == msg
+        {
+            *t = Instant::now() + TOAST_FOR;
+            return;
+        }
+        self.toast(msg);
     }
 
     /// Overlays changed: what they covered, and will cover, needs drawing again.
@@ -484,7 +520,7 @@ impl App {
 
     pub fn input(&mut self, wl: &mut Wl, ev: Input) {
         match ev {
-            Input::Key { keysym, utf8, mods, .. } => self.key(wl, keysym, &utf8, mods),
+            Input::Key { keysym, utf8, mods, repeat } => self.key(wl, keysym, &utf8, mods, repeat),
             Input::Move { x, y } => {
                 let (x, y) = (x * self.scale, y * self.scale);
                 if let (Some((dx0, dy0)), Some(img)) = (self.drag, self.img()) {
@@ -572,7 +608,7 @@ impl App {
         self.a11y_dirty = true;
     }
 
-    fn key(&mut self, wl: &mut Wl, sym: u32, utf8: &str, mods: Mods) {
+    fn key(&mut self, wl: &mut Wl, sym: u32, utf8: &str, mods: Mods, repeat: bool) {
         let ctrl = mods.ctrl;
         if ctrl {
             match sym {
@@ -621,8 +657,8 @@ impl App {
                     self.after_view_change();
                 }
             }
-            k::KEY_Right | k::KEY_Page_Down | k::KEY_n | k::KEY_KP_Page_Down => self.step(1),
-            k::KEY_Left | k::KEY_Page_Up | k::KEY_p | k::KEY_KP_Page_Up => self.step(-1),
+            k::KEY_Right | k::KEY_Page_Down | k::KEY_n | k::KEY_KP_Page_Down => self.step(1, repeat),
+            k::KEY_Left | k::KEY_Page_Up | k::KEY_p | k::KEY_KP_Page_Up => self.step(-1, repeat),
             k::KEY_Home | k::KEY_KP_Home => self.go(0),
             k::KEY_End | k::KEY_KP_End => self.go(self.files.len().saturating_sub(1)),
             k::KEY_plus | k::KEY_equal | k::KEY_KP_Add => self.zoom_by(view::STEP, Some(self.pointer)),
@@ -646,18 +682,30 @@ impl App {
         }
     }
 
-    fn step(&mut self, by: isize) {
+    /// Next or previous picture. A press past either end goes round to the other end;
+    /// a held key stops at the end, so holding Right doesn't go round and round.
+    fn step(&mut self, by: isize, repeat: bool) {
         let n = self.files.len();
         if n == 0 {
             return;
         }
+        if n == 1 {
+            if repeat {
+                self.toast_held("This is the only picture");
+            } else {
+                self.toast("This is the only picture");
+            }
+            return;
+        }
         let next = self.cur as isize + by;
-        if next < 0 {
-            self.toast("This is the first picture");
-        } else if next as usize >= n {
-            self.toast("This is the last picture");
-        } else {
+        if (0..n as isize).contains(&next) {
             self.go(next as usize);
+        } else if repeat {
+            self.toast_held(if next < 0 { "This is the first picture" } else { "This is the last picture" });
+        } else {
+            let (to, msg) = if next < 0 { (n - 1, "Back to the last picture") } else { (0, "Back to the first picture") };
+            self.go(to);
+            self.toast(msg);
         }
     }
 
@@ -823,8 +871,25 @@ impl App {
         // The file as it is, too, when it's a type other programs commonly take.
         let format = self.current().and_then(|p| p.info.as_ref()).and_then(|i| i.format);
         if let Some(mime) = format.and_then(crate::clip::mime_of).filter(|m| *m != "image/png" || whole.is_err()) {
-            let c3 = copied.clone();
-            mimes.push((mime.to_string(), Arc::new(move || c3.bytes().map(Arc::new))));
+            if copied.is_gzip() {
+                // A gzipped SVG goes out unpacked, made on the clip thread at the first
+                // paste and kept for the next. Offered only once the picture has decoded,
+                // which took the same capped unpack, so it can be counted on to work.
+                if self.current().is_some_and(|p| p.screen.is_some()) {
+                    let c3 = copied.clone();
+                    let svg: Arc<OnceLock<Option<Arc<Vec<u8>>>>> = Arc::new(OnceLock::new());
+                    mimes.push((mime.to_string(), Arc::new(move || svg.get_or_init(|| c3.offered_bytes().map(Arc::new)).clone())));
+                }
+            } else {
+                let c3 = copied.clone();
+                mimes.push((mime.to_string(), Arc::new(move || c3.bytes().map(Arc::new))));
+            }
+        }
+        // And the file itself, last, for pasting into a file manager. Targets that want a
+        // picture take one of the picture types first. Past the size limit in a type
+        // with no other offer, it's the only one.
+        if let Some(uris) = crate::clip::uri_list(&path).map(Arc::new) {
+            mimes.push(("text/uri-list".into(), Arc::new(move || Some(uris.clone()))));
         }
         if let (true, Err(why)) = (mimes.is_empty(), &whole) {
             self.toast(format!("Can't copy {name}: {why}"));
@@ -869,7 +934,7 @@ impl App {
         match trash::restore(&t) {
             Ok(()) => {
                 let at = at.min(self.files.len());
-                self.files.insert(at, t.original.clone());
+                self.files.insert(at, trash::restored_path(&t));
                 self.cur = usize::MAX;
                 self.go(at);
                 self.toast(format!("Put back {name}"));
@@ -1232,6 +1297,45 @@ mod tests {
             a.paint();
             assert!(moved == a.frame, "a toast's pixels were left behind");
         }
+    }
+
+    #[test]
+    fn next_and_previous_go_round_on_a_press_and_stop_when_held() {
+        let mut a = app(&["/nowhere/a.jpg", "/nowhere/b.jpg", "/nowhere/c.jpg"]);
+        let toast = |a: &App| a.toast.as_ref().map(|(t, _)| t.clone());
+        a.step(-1, true);
+        assert_eq!((a.cur, toast(&a).as_deref()), (0, Some("This is the first picture")), "held Left stops at the first picture");
+        a.step(-1, false);
+        assert_eq!((a.cur, toast(&a).as_deref()), (2, Some("Back to the last picture")));
+        a.step(1, true);
+        assert_eq!((a.cur, toast(&a).as_deref()), (2, Some("This is the last picture")), "held Right stops at the last picture");
+        a.step(1, false);
+        assert_eq!((a.cur, toast(&a).as_deref()), (0, Some("Back to the first picture")));
+        // The last picture is the first one's neighbour, so going round doesn't wait.
+        assert!(a.neighbours().contains(&2) && a.neighbours().contains(&1));
+        // Held there, the same toast is kept up, not drawn again each repeat.
+        a.toast = Some(("Back to the first picture".into(), Instant::now()));
+        a.step(-1, true);
+        a.damage = Rect::default();
+        a.a11y_dirty = false;
+        a.step(-1, true);
+        assert!(a.damage.is_empty() && !a.a11y_dirty, "a repeated toast redrew the window");
+        let mut one = app(&["/nowhere/only.jpg"]);
+        one.step(1, false);
+        assert_eq!((one.cur, toast(&one).as_deref()), (0, Some("This is the only picture")), "one picture has nowhere to go");
+        // A second press with the same words is said again: two wraps in a two-picture
+        // folder, or a second Right on the only picture, aren't met with silence.
+        one.a11y_dirty = false;
+        one.step(1, false);
+        assert!(one.a11y_dirty, "a second press wasn't announced");
+        let mut two = app(&["/nowhere/a.jpg", "/nowhere/b.jpg"]);
+        two.step(1, false);
+        two.step(1, false);
+        assert_eq!((two.cur, toast(&two).as_deref()), (0, Some("Back to the first picture")));
+        two.a11y_dirty = false;
+        two.step(1, false);
+        two.step(1, false);
+        assert!(two.a11y_dirty, "the second wrap wasn't announced");
     }
 
     #[test]

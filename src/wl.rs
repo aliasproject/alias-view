@@ -52,6 +52,8 @@ pub enum Input {
         keysym: u32,
         utf8: String,
         mods: Mods,
+        /// Sent by the key repeat timer, not a new press.
+        repeat: bool,
     },
     Move {
         x: f64,
@@ -346,7 +348,7 @@ impl Wl {
             let _ = rustix::io::read(fd, &mut buf);
         }
         if let Some(code) = self.state.repeat_key {
-            self.state.key_event(code);
+            self.state.key_event(code, true);
         }
     }
 
@@ -507,13 +509,13 @@ impl State {
         Mods { ctrl: on(xkb::MOD_NAME_CTRL), shift: on(xkb::MOD_NAME_SHIFT), alt: on(xkb::MOD_NAME_ALT), logo: on(xkb::MOD_NAME_LOGO) }
     }
 
-    fn key_event(&mut self, code: u32) {
+    fn key_event(&mut self, code: u32, repeat: bool) {
         let Some(s) = &self.xkb_state else { return };
         let kc = xkb::Keycode::new(code + 8);
         let keysym = s.key_get_one_sym(kc).raw();
         let utf8 = s.key_get_utf8(kc);
         let mods = self.mods();
-        self.inputs.push_back(Input::Key { keysym, utf8, mods });
+        self.inputs.push_back(Input::Key { keysym, utf8, mods, repeat });
     }
 
     fn arm_repeat(&self, on: bool) {
@@ -783,7 +785,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 s.input_serial = serial;
                 match st {
                     wl_keyboard::KeyState::Pressed => {
-                        s.key_event(key);
+                        s.key_event(key, false);
                         // Only keys that move, zoom or pan repeat: holding Delete must
                         // trash one picture, not one after another.
                         let mods = s.mods();

@@ -15,8 +15,8 @@ already has the picture in it.
 
 | Keys | What they do |
 | --- | --- |
-| Right, Page Down, `n` | Next picture |
-| Left, Page Up, `p` | Previous picture |
+| Right, Page Down, `n` | Next picture; a press on the last goes round to the first |
+| Left, Page Up, `p` | Previous picture; a press on the first goes round to the last |
 | Home, End | First, last picture |
 | `+`, `-`, wheel, pinch | Zoom in and out about the pointer |
 | `0`, `1` | Fit to the window, actual size |
@@ -24,15 +24,15 @@ already has the picture in it.
 | Space | Pause or play an animation |
 | `g`, then arrows and Enter | Folder grid; Enter opens the focused picture |
 | `i` | Picture info: name, size, file size, format, date taken, camera |
-| Ctrl+C | Copy the picture (as PNG, and as the file itself for common types) |
-| Delete, Ctrl+Z | Move to the Trash, put the last one back |
+| Ctrl+C | Copy the picture (as PNG, as the file's own bytes for common types, and as the file for pasting into a file manager) |
+| Delete, Ctrl+Z | Move to the Trash (the home Trash, or the disk's own on another disk), put the last one back |
 | `?` | The key list |
 | Escape, `q` | Escape closes a panel, leaves zoom or the grid, then quits; `q` quits |
 
 ## Formats
 
 JPEG, PNG, WebP (still and animated), GIF (animated), BMP, TIFF, ICO, AVIF, HEIC/HEIF,
-JPEG XL and SVG. EXIF orientation is applied for JPEG, WebP and TIFF; for HEIC and AVIF,
+JPEG XL and SVG (and .svgz, up to 64 MB unpacked). EXIF orientation is applied for JPEG, WebP and TIFF; for HEIC and AVIF,
 libheif applies the file's own rotation and mirroring, which HEIF uses in place of EXIF's.
 
 Any picture up to 268 megapixels (2^28 pixels, 1 GiB decoded) opens at full size. A
