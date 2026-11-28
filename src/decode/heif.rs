@@ -113,10 +113,12 @@ fn talk(mut helper: Command, info: &mut Info, threads: usize, want: impl FnOnce(
     // blocking on a full one while this waits for it to exit.
     drop(from);
     let _ = child.wait();
-    if watchdog.is_some_and(|w| w.join().unwrap_or(false)) {
-        return Err(format!("the {name} decoder took longer than {} seconds", deadline.as_secs()));
+    let killed = watchdog.is_some_and(|w| w.join().unwrap_or(false));
+    // A helper that finished just as the deadline came still sent a good picture.
+    match result {
+        Err(_) if killed => Err(format!("the {name} decoder took longer than {} seconds", deadline.as_secs())),
+        r => r,
     }
-    result
 }
 
 /// Kills `child` if it's still running at the deadline, and says whether it did. A
