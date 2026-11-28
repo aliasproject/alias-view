@@ -3,9 +3,10 @@
 //! `O_EXCL`, and the name it reserves is then used in `files/`, so two programs trashing
 //! at once can't take the same name. Restoring moves the file back and removes its info.
 
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -33,10 +34,9 @@ fn ensure_dirs(root: &Path) -> std::io::Result<()> {
 pub fn trash(root: &Path, path: &Path) -> Result<Trashed, String> {
     ensure_dirs(root).map_err(|e| format!("can't make the Trash folder: {e}"))?;
     let name = path.file_name().ok_or("that has no name")?;
-    let (stem, ext) = split_ext(&name.to_string_lossy());
     let info_text = format!("[Trash Info]\nPath={}\nDeletionDate={}\n", encode_path(path), local_now());
     for n in 1..10_000 {
-        let candidate = if n == 1 { name.to_os_string() } else { format!("{stem}.{n}{ext}").into() };
+        let candidate = trash_name(name, n);
         let file = root.join("files").join(&candidate);
         let mut info_name = candidate.clone();
         info_name.push(".trashinfo");
@@ -65,21 +65,52 @@ pub fn trash(root: &Path, path: &Path) -> Result<Trashed, String> {
     Err("the Trash has too many files with that name".into())
 }
 
-/// Puts a trashed file back where it was, unless something has taken its place.
+/// Puts a trashed file back where it was, unless something has taken its place. The
+/// kernel checks that as it renames (`RENAME_NOREPLACE`), so a file made there a moment
+/// before can't be overwritten.
 pub fn restore(t: &Trashed) -> Result<(), String> {
-    if t.original.symlink_metadata().is_ok() {
-        return Err(format!("{} is back already", t.original.display()));
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use rustix::io::Errno;
+    let taken = || format!("{} is back already", t.original.display());
+    match renameat_with(CWD, &t.file, CWD, &t.original, RenameFlags::NOREPLACE) {
+        Ok(()) => {}
+        Err(Errno::EXIST) => return Err(taken()),
+        // A file system that can't refuse to replace: look first, the best there is.
+        Err(Errno::INVAL) => {
+            if t.original.symlink_metadata().is_ok() {
+                return Err(taken());
+            }
+            fs::rename(&t.file, &t.original).map_err(|e| format!("can't restore it: {e}"))?;
+        }
+        Err(e) => return Err(format!("can't restore it: {}", std::io::Error::from(e))),
     }
-    fs::rename(&t.file, &t.original).map_err(|e| format!("can't restore it: {e}"))?;
     let _ = fs::remove_file(&t.info);
     Ok(())
 }
 
-fn split_ext(name: &str) -> (String, String) {
-    match name.rfind('.') {
-        Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
-        _ => (name.to_string(), String::new()),
+/// The longest name a file can have in `files/`: its info file is the same name plus
+/// ".trashinfo", and that has to fit in a file name's 255 bytes too.
+const MAX_NAME: usize = 255 - ".trashinfo".len();
+
+/// The `n`th choice of name in the Trash for a file called `name`: the name itself,
+/// then "photo.2.jpg" and so on, shortened to `MAX_NAME` where it must. The extension
+/// stays, and the cut never splits a UTF-8 character. `Path=` keeps the real name.
+fn trash_name(name: &OsStr, n: u32) -> OsString {
+    let b = name.as_bytes();
+    if n == 1 && b.len() <= MAX_NAME {
+        return name.to_os_string();
     }
+    // A long run after the last dot isn't an extension worth keeping whole.
+    let (stem, ext) = match b.iter().rposition(|&c| c == b'.') {
+        Some(i) if i > 0 && b.len() - i <= 32 => b.split_at(i),
+        _ => (b, &b""[..]),
+    };
+    let num = if n == 1 { String::new() } else { format!(".{n}") };
+    let mut cut = stem.len().min(MAX_NAME - num.len() - ext.len());
+    while cut > 0 && cut < stem.len() && stem[cut] & 0xC0 == 0x80 {
+        cut -= 1;
+    }
+    OsString::from_vec([&stem[..cut], num.as_bytes(), ext].concat())
 }
 
 /// Percent-encodes a path as the spec's `Path=` wants, as Gannet does.
@@ -191,8 +222,39 @@ mod tests {
         assert!(got[1].info.ends_with("info/a.2.png.trashinfo"));
         // Restoring refuses to overwrite a file that has come back meanwhile.
         fs::write(d.join("a.png"), b"new").unwrap();
-        assert!(restore(&got[2]).is_err());
+        assert_eq!(restore(&got[2]), Err(format!("{} is back already", d.join("a.png").display())));
         assert_eq!(fs::read(d.join("a.png")).unwrap(), b"new");
+        assert!(got[2].file.exists() && got[2].info.exists(), "the trashed one stays in the Trash");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_name_too_long_for_its_info_file_is_shortened_in_the_trash() {
+        let d = scratch("long");
+        let root = d.join("Trash");
+        // 254 bytes: fine as a file, but with ".trashinfo" too long for its info file.
+        let name = format!("{}.jpg", "é".repeat(125));
+        let pic = d.join(&name);
+        for round in 0..2 {
+            fs::write(&pic, [round]).unwrap();
+            let t = trash(&root, &pic).unwrap();
+            let kept = t.file.file_name().unwrap();
+            assert!(kept.len() <= MAX_NAME && t.info.file_name().unwrap().len() <= 255, "{kept:?}");
+            let kept = kept.to_str().expect("still UTF-8: no character cut in half");
+            assert!(kept.ends_with(if round == 0 { "é.jpg" } else { "é.2.jpg" }), "{kept}");
+            let info = fs::read_to_string(&t.info).unwrap();
+            assert!(info.contains(&format!("Path={}\n", encode_path(&pic))), "the real name is kept");
+            restore(&t).unwrap();
+            assert_eq!(fs::read(&pic).unwrap(), [round]);
+            if round == 0 {
+                // Trash it again with the first one still there, for the numbered name.
+                fs::write(root.join("files").join(t.file.file_name().unwrap()), b"x").unwrap();
+                fs::write(&t.info, b"x").unwrap();
+            }
+        }
+        assert_eq!(trash_name(OsStr::new("a.png"), 3), "a.3.png");
+        let odd = OsStr::from_bytes(&[b'x'; 300]);
+        assert_eq!(trash_name(odd, 1).len(), MAX_NAME);
         let _ = fs::remove_dir_all(&d);
     }
 

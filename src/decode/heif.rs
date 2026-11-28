@@ -12,13 +12,24 @@
 //! gives it all back when it exits, and a crash in a C codec on a hostile file ends
 //! the helper, not the viewer. Starting it costs about 2 ms.
 //!
+//! The helper gets 30 seconds and 4 GiB. A 24 MP HEIC takes about 0.1 s here and the
+//! biggest picture the viewer holds (268 MP) a second or two even on one core, so the
+//! deadline only catches a codec that has hung, which would otherwise hold the loader's
+//! one worker, and every picture after, for good. The memory is four times the largest
+//! decoded picture (1 GiB), room for libheif's full-size planes at 16 bits and the copy
+//! sent back; it's `RLIMIT_DATA`, which counts memory written to, not address space
+//! merely reserved, so the C allocator's per-thread arenas don't eat into it.
+//!
 //! libheif applies the file's rotation and mirroring itself (HEIF's `irot` and `imir`,
 //! which HEIF says take the place of EXIF's orientation), so EXIF supplies only the
 //! date and camera here.
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use libheif_rs::{ColorSpace, DecodingOptions, HeifContext, LibHeif, MatrixCoefficients};
 
@@ -31,11 +42,35 @@ pub const HELPER_ARG: &str = "--decode-helper";
 /// The last helper's peak memory in KB, for `--headless-decode` to report honestly.
 pub static HELPER_PEAK_KB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// How long a helper may run before it's killed, and the memory it may write to.
+const HELPER_DEADLINE: Duration = Duration::from_secs(30);
+const HELPER_MEMORY: u64 = 4 << 30;
+
 pub fn decode(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&Info) -> Want) -> Result<Decoded, String> {
+    let exe = own_exe().map_err(|e| e.to_string())?;
+    let mut helper = Command::new(exe);
+    helper.arg(HELPER_ARG).arg(path);
+    talk(helper, info, threads, want, HELPER_DEADLINE)
+}
+
+/// This program, to start again as the helper. After a package upgrade replaces the
+/// running file, `current_exe` names ".../aliasview (deleted)", which can't be started:
+/// the new file at the same path is used then. Without one, `/proc/self/exe` still
+/// reaches the running file itself.
+fn own_exe() -> std::io::Result<PathBuf> {
+    Ok(undeleted(std::env::current_exe()?, Path::new("/proc/self/exe")))
+}
+
+fn undeleted(exe: PathBuf, running: &Path) -> PathBuf {
+    let Some(path) = exe.as_os_str().as_bytes().strip_suffix(b" (deleted)").map(|b| Path::new(OsStr::from_bytes(b))) else { return exe };
+    if path.is_file() { path.to_path_buf() } else { running.to_path_buf() }
+}
+
+/// Runs a helper and speaks its protocol, killing it at the deadline.
+fn talk(mut helper: Command, info: &mut Info, threads: usize, want: impl FnOnce(&Info) -> Want, deadline: Duration) -> Result<Decoded, String> {
     let name = info.format.map_or("HEIF", |f| f.name());
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut child =
-        Command::new(exe).arg(HELPER_ARG).arg(path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("can't start the {name} decoder: {e}"))?;
+    let mut child = helper.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("can't start the {name} decoder: {e}"))?;
+    let watchdog = watch(&child, deadline);
     let mut to = child.stdin.take().ok_or("no pipe to the decoder")?;
     let mut from = BufReader::with_capacity(1 << 20, child.stdout.take().ok_or("no pipe from the decoder")?);
     let result = (|| {
@@ -65,7 +100,7 @@ pub fn decode(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
             ["pixels", w, h, opaque, peak] => {
                 HELPER_PEAK_KB.fetch_max(peak.parse().unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
                 let (w, h): (u32, u32) = (w.parse().unwrap_or(0), h.parse().unwrap_or(0));
-                let mut p = Pixels::new(w, h, *opaque == "1");
+                let mut p = Pixels::new(w, h, *opaque == "1")?;
                 from.read_exact(bytemuck::cast_slice_mut(&mut p.px)).map_err(|_| format!("the {name} decoder stopped"))?;
                 Ok(Decoded { info: Info::default(), pixels: p, anim: None })
             }
@@ -73,13 +108,50 @@ pub fn decode(path: &Path, info: &mut Info, threads: usize, want: impl FnOnce(&I
             _ => Err(format!("the {name} decoder stopped")),
         }
     })();
+    // Both pipes closed before waiting (stdin went with the closure, whichever way it
+    // returned): a helper still writing then stops on a broken pipe, rather than
+    // blocking on a full one while this waits for it to exit.
+    drop(from);
     let _ = child.wait();
-    result
+    let killed = watchdog.is_some_and(|w| w.join().unwrap_or(false));
+    // A helper that finished just as the deadline came still sent a good picture.
+    match result {
+        Err(_) if killed => Err(format!("the {name} decoder took longer than {} seconds", deadline.as_secs())),
+        r => r,
+    }
+}
+
+/// Kills `child` if it's still running at the deadline, and says whether it did. A
+/// pidfd names this one process, so a kill can't reach another that reused its number.
+fn watch(child: &Child, deadline: Duration) -> Option<std::thread::JoinHandle<bool>> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+    let pidfd = pidfd_open(Pid::from_child(child), PidfdFlags::empty()).ok()?;
+    let until = Instant::now() + deadline;
+    std::thread::Builder::new()
+        .name("aliasview-heif-watch".into())
+        .spawn(move || {
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                let timeout = Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ };
+                let mut fds = [PollFd::new(&pidfd, PollFlags::IN)];
+                match poll(&mut fds, Some(&timeout)) {
+                    // Readable: the helper has exited.
+                    Ok(n) if n > 0 => return false,
+                    Ok(_) => return pidfd_send_signal(&pidfd, Signal::KILL).is_ok(),
+                    Err(rustix::io::Errno::INTR) => continue,
+                    Err(_) => return false,
+                }
+            }
+        })
+        .ok()
 }
 
 /// The helper's side: reads the file, says its size, waits for the size to decode at,
 /// and sends the pixels back.
 pub fn helper_main(path: &Path) -> i32 {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+    let _ = setrlimit(Resource::Data, Rlimit { current: Some(HELPER_MEMORY), maximum: Some(HELPER_MEMORY) });
     let mut out = std::io::BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
     let mut info = Info::default();
     let name = path.extension().map(|e| e.to_string_lossy().to_lowercase());
@@ -140,6 +212,8 @@ fn decode_here(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want, t
     let (w, h) = (handle.width(), handle.height());
     set_size(info, w, h, 1);
     let target = stored_box(want(info), w, h, 1);
+    // libheif decodes the whole picture before a row of it is read.
+    pixels::check_size(w, h)?;
     let threads = threads.get().max(1);
     let (matrix, full_range) = match handle.color_profile_nclx() {
         Some(p) => (p.matrix_coefficients(), p.full_range_flag() != 0),
@@ -154,7 +228,7 @@ fn decode_here(path: &Path, info: &mut Info, want: impl FnOnce(&Info) -> Want, t
     let planes = img.planes();
     let (iw, ih) = (img.width(), img.height());
     let alpha = planes.a.as_ref().map(|a| (a.data, a.stride));
-    let mut out = Pixels::new(target.0, target.1, alpha.is_none());
+    let mut out = Pixels::new(target.0, target.1, alpha.is_none())?;
     type Row<'a> = Box<dyn Fn(u32, &mut [u32]) + Sync + 'a>;
     let row: Row = if let (Some(y), Some(cb), Some(cr)) = (&planes.y, &planes.cb, &planes.cr) {
         let m = Matrix::new(matrix, full_range);
@@ -253,6 +327,48 @@ impl Matrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn heic() -> Info {
+        Info { format: Some(super::super::Format::Heic), ..Default::default() }
+    }
+
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    #[test]
+    fn a_hung_helper_is_killed_at_the_deadline() {
+        let t = Instant::now();
+        let err = talk(sh("exec sleep 60"), &mut heic(), 1, |_| Want::Full, Duration::from_millis(500)).err().unwrap();
+        assert!(err.contains("took longer"), "{err}");
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_helper_that_talks_nonsense_is_not_waited_on_forever() {
+        // The first line is wrong, and it then has far more to write than a pipe holds:
+        // waiting while still holding its stdout left it blocked until the deadline.
+        let t = Instant::now();
+        let err = talk(sh("echo nonsense; exec head -c 100000000 /dev/zero"), &mut heic(), 1, |_| Want::Full, Duration::from_secs(20)).err().unwrap();
+        assert!(err.contains("stopped"), "{err}");
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn after_an_upgrade_the_helper_starts_from_the_new_file() {
+        let dir = std::env::temp_dir().join(format!("aliasview-exe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("aliasview");
+        std::fs::write(&exe, b"new").unwrap();
+        let running = Path::new("/proc/self/exe");
+        assert_eq!(undeleted(dir.join("aliasview (deleted)"), running), exe);
+        assert_eq!(undeleted(exe.clone(), running), exe);
+        // Removed and not replaced: the running file itself.
+        assert_eq!(undeleted(dir.join("gone (deleted)"), running), running);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn full_range_bt601_matches_jfif() {

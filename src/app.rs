@@ -11,7 +11,7 @@ use xkbcommon::xkb::keysyms as k;
 
 use crate::a11y::{self, Snapshot};
 use crate::canvas::{Canvas, Rect};
-use crate::decode::anim::Player;
+use crate::decode::anim::{Next, Player};
 use crate::decode::{Info, Want};
 use crate::loader::{Done, Job, Kind, Loader};
 use crate::pixels::Pixels;
@@ -71,6 +71,8 @@ pub struct App {
     drag: Option<(f64, f64)>,
     pub playing: bool,
     pub anim_due: Option<Instant>,
+    /// The frame due isn't decoded yet: no deadline until its arrival wakes the loop.
+    anim_waiting: bool,
     trashed: Vec<(Trashed, usize)>,
     pub quit: bool,
     pub loader: Loader,
@@ -113,6 +115,7 @@ impl App {
             drag: None,
             playing: true,
             anim_due: None,
+            anim_waiting: false,
             trashed: Vec::new(),
             quit: false,
             loader,
@@ -269,6 +272,7 @@ impl App {
 
     fn start_animation(&mut self) {
         self.anim_due = self.current().and_then(|p| p.anim.as_ref()).filter(|_| self.playing).map(|a| Instant::now() + a.first_delay);
+        self.anim_waiting = false;
     }
 
     /// The list of the folder arrived: put it in, keeping the current picture current.
@@ -332,10 +336,17 @@ impl App {
                         }
                     }
                     Err(msg) => {
-                        e.asked = false;
-                        e.zoom_asked = false;
                         if job.kind == Kind::Screen {
+                            e.asked = false;
+                            e.zoom_asked = false;
                             e.error = Some(msg);
+                        } else if e.zoom_asked {
+                            // The screen copy stays, enlarged, and the full-size one isn't
+                            // asked for again until the next zoom in from fitting.
+                            if is_current {
+                                self.toast(format!("Showing the screen-sized copy: {msg}"));
+                            }
+                            return;
                         }
                         if is_current {
                             self.all();
@@ -356,21 +367,37 @@ impl App {
         }
         let Some(path) = self.path().map(|p| p.to_path_buf()) else { return };
         let Some(e) = self.pictures.get_mut(&path) else { return };
-        let Some(frame) = e.anim.as_ref().and_then(|a| a.next()) else {
-            // Not decoded yet; its arrival wakes the loop and this runs again.
-            return;
+        let Some(next) = e.anim.as_ref().map(|a| a.next()) else { return };
+        let frame = match next {
+            Next::Frame(f) => f,
+            Next::NotYet => {
+                // Its arrival wakes the loop and this runs again; meanwhile no deadline,
+                // or the loop would spin on one already past.
+                self.anim_waiting = true;
+                return;
+            }
+            Next::Ended => {
+                // The last frame stays up, and the timer stops for good.
+                e.anim = None;
+                self.anim_due = None;
+                self.anim_waiting = false;
+                return;
+            }
         };
         e.screen = Some(frame.pixels);
         self.anim_due = Some(now + frame.delay);
+        self.anim_waiting = false;
+        // New pixels: what's drawn can't be moved into place.
+        self.drawn = None;
         self.damage_picture();
     }
 
+    /// The picture needs drawing again. What's drawn is kept, so a pan can move it.
     fn damage_picture(&mut self) {
         if self.grid.is_some() {
             return;
         }
         self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
-        self.drawn = None;
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
@@ -384,8 +411,10 @@ impl App {
         for r in std::mem::take(&mut self.overlay_rects) {
             self.damage = self.damage.union(r);
         }
-        // Their new rects are only known once drawn, so the frame is the upper bound.
+        // Their new rects are only known once drawn, so the frame is the upper bound;
+        // and an overlay that's gone mustn't be moved along by a pan.
         self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
+        self.drawn = None;
     }
 
     pub fn expire(&mut self, now: Instant) {
@@ -400,7 +429,7 @@ impl App {
     /// hasn't shown the last frame, as when the window is hidden: an animation waits for
     /// that instead of decoding frames nobody sees.
     pub fn next_deadline(&self, shown: bool) -> Option<Instant> {
-        [self.toast.as_ref().map(|(_, t)| *t), self.anim_due.filter(|_| self.playing && shown)].into_iter().flatten().min()
+        [self.toast.as_ref().map(|(_, t)| *t), self.anim_due.filter(|_| self.playing && shown && !self.anim_waiting)].into_iter().flatten().min()
     }
 
     fn ensure_text(&mut self) -> Option<&mut Text> {
@@ -646,6 +675,7 @@ impl App {
         }
         self.playing = !self.playing;
         self.anim_due = if self.playing { Some(Instant::now()) } else { None };
+        self.anim_waiting = false;
         self.toast(if self.playing { "Playing" } else { "Paused" });
     }
 
@@ -771,19 +801,38 @@ impl App {
 
     fn copy(&mut self, wl: &mut Wl) {
         let Some(path) = self.path().map(|p| p.to_path_buf()) else { return };
+        let name = Self::name_of(&path);
+        // Opened now, so pasting after Delete or a rename still finds it.
+        let copied = match crate::clip::Copied::open(&path) {
+            Ok(c) => Arc::new(c),
+            Err(e) => {
+                self.toast(format!("Can't copy {name}: {}", crate::decode::describe(&e)));
+                return;
+            }
+        };
         let png: Arc<OnceLock<Option<Arc<Vec<u8>>>>> = Arc::new(OnceLock::new());
         let threads = self.threads;
-        let p2 = path.clone();
-        let make_png: Producer = Arc::new(move || png.get_or_init(|| crate::clip::png_of(&p2, threads).map(Arc::new)).clone());
-        let mut mimes: Vec<(String, Producer)> = vec![("image/png".into(), make_png)];
+        let c2 = copied.clone();
+        let make_png: Producer = Arc::new(move || png.get_or_init(|| c2.png(threads).map(Arc::new)).clone());
+        // Past the size limit there's no full-size copy to make a PNG of: only the file goes.
+        let whole = self.img().map_or(Ok(()), |(w, h)| crate::pixels::check_size(w, h));
+        let mut mimes: Vec<(String, Producer)> = Vec::new();
+        if whole.is_ok() {
+            mimes.push(("image/png".into(), make_png));
+        }
         // The file as it is, too, when it's a type other programs commonly take.
         let format = self.current().and_then(|p| p.info.as_ref()).and_then(|i| i.format);
-        if let Some(mime) = format.and_then(crate::clip::mime_of).filter(|m| *m != "image/png") {
-            let p3 = path.clone();
-            mimes.push((mime.to_string(), Arc::new(move || std::fs::read(&p3).ok().map(Arc::new))));
+        if let Some(mime) = format.and_then(crate::clip::mime_of).filter(|m| *m != "image/png" || whole.is_err()) {
+            let c3 = copied.clone();
+            mimes.push((mime.to_string(), Arc::new(move || c3.bytes().map(Arc::new))));
         }
-        if wl.set_clipboard(Offer { mimes }) {
-            self.toast(format!("Copied {}", Self::name_of(&path)));
+        if let (true, Err(why)) = (mimes.is_empty(), &whole) {
+            self.toast(format!("Can't copy {name}: {why}"));
+        } else if wl.set_clipboard(Offer { mimes }) {
+            self.toast(match whole {
+                Ok(()) => format!("Copied {name}"),
+                Err(why) => format!("Copied {name} as the file only: {why}"),
+            });
         } else {
             self.toast("This desktop has no clipboard for aliasview to use");
         }
@@ -1040,6 +1089,33 @@ impl App {
     }
 }
 
+/// Whether holding a key repeats it: moving between pictures, zooming and panning do.
+/// Everything else acts once per press, Delete and the Ctrl keys above all, and the
+/// toggles, which would flicker.
+pub fn key_repeats(sym: u32, mods: Mods) -> bool {
+    if mods.ctrl || mods.alt || mods.logo {
+        return false;
+    }
+    matches!(
+        sym,
+        k::KEY_Right
+            | k::KEY_Left
+            | k::KEY_Up
+            | k::KEY_Down
+            | k::KEY_Page_Down
+            | k::KEY_Page_Up
+            | k::KEY_KP_Page_Down
+            | k::KEY_KP_Page_Up
+            | k::KEY_n
+            | k::KEY_p
+            | k::KEY_plus
+            | k::KEY_equal
+            | k::KEY_KP_Add
+            | k::KEY_minus
+            | k::KEY_KP_Subtract
+    )
+}
+
 pub fn human_bytes(b: u64) -> String {
     let units = ["bytes", "KB", "MB", "GB", "TB"];
     let mut v = b as f64;
@@ -1066,6 +1142,112 @@ pub fn group_digits(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn app(files: &[&str]) -> App {
+        let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+        let mut a = App::new(files, 0, crate::theme::builtin(true), Loader::new(1), 1);
+        a.resize(400, 300, 1.0);
+        a
+    }
+
+    #[test]
+    fn a_full_size_copy_too_big_keeps_the_screen_copy_and_says_why() {
+        let mut a = app(&["/nowhere/huge.jpg"]);
+        let path = PathBuf::from("/nowhere/huge.jpg");
+        let e = a.pictures.entry(path.clone()).or_default();
+        e.info = Some(Info { width: 65535, height: 65535, ..Default::default() });
+        e.screen = Some(Pixels::new(300, 300, true).unwrap());
+        e.zoom_asked = true;
+        a.view.set_zoom(1.0, (65535, 65535), a.win);
+        let msg = "at 65535 \u{d7} 65535 it's bigger than aliasview's limit of 268 megapixels".to_string();
+        a.done(Done { job: Job { path: path.clone(), kind: Kind::Zoom, want: Want::Full }, result: Err(msg) });
+        let e = &a.pictures[&path];
+        assert!(e.screen.is_some() && e.error.is_none(), "the screen copy stays");
+        assert!(a.toast.as_ref().is_some_and(|(t, _)| t.contains("limit")), "{:?}", a.toast);
+        // Still zoomed in, so it isn't asked for again over and over.
+        a.ask_current();
+        assert!(a.pictures[&path].zoom_asked && a.pictures[&path].zoom.is_none());
+    }
+
+    #[test]
+    fn an_animation_waiting_for_a_frame_or_ended_sets_no_deadline() {
+        let mut a = app(&["/nowhere/moving.gif"]);
+        let path = PathBuf::from("/nowhere/moving.gif");
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let e = a.pictures.entry(path.clone()).or_default();
+        e.info = Some(Info { width: 10, height: 10, animated: true, ..Default::default() });
+        e.screen = Some(Pixels::new(10, 10, true).unwrap());
+        e.anim = Some(Player::from_channel(rx, Duration::from_millis(10)));
+        let t0 = Instant::now();
+        a.anim_due = Some(t0);
+        // Due, but the frame isn't decoded: a deadline in the past would spin the loop.
+        a.animate(t0);
+        assert_eq!(a.next_deadline(true), None);
+        tx.send(crate::decode::anim::Frame { pixels: Pixels::new(10, 10, true).unwrap(), delay: Duration::from_millis(50) }).unwrap();
+        a.animate(t0);
+        assert_eq!(a.next_deadline(true), Some(t0 + Duration::from_millis(50)));
+        // The frame thread has finished: the timer stops instead of firing forever.
+        drop(tx);
+        let later = t0 + Duration::from_millis(60);
+        a.animate(later);
+        assert_eq!(a.next_deadline(true), None);
+        assert!(a.pictures[&path].anim.is_none() && a.pictures[&path].screen.is_some());
+    }
+
+    #[test]
+    fn a_pan_moves_what_is_drawn_and_matches_drawing_it_all() {
+        let mut a = app(&["/nowhere/big.jpg"]);
+        let path = PathBuf::from("/nowhere/big.jpg");
+        let mut screen = Pixels::new(300, 300, true).unwrap();
+        for (i, p) in screen.px.iter_mut().enumerate() {
+            *p = crate::pixels::argb(255, (i % 300) as u32 * 255 / 300, (i / 300) as u32 * 255 / 300, (i * 7 % 256) as u32);
+        }
+        let e = a.pictures.entry(path.clone()).or_default();
+        e.info = Some(Info { width: 600, height: 600, ..Default::default() });
+        e.screen = Some(screen);
+        // Zoomed in on the screen copy, enlarged: a pan has room to move.
+        e.zoom_asked = true;
+        a.view.set_zoom(1.0, (600, 600), a.win);
+        a.all();
+        a.paint();
+        a.view.pan(-37.0, 21.0, (600, 600), a.win);
+        a.after_view_change();
+        assert!(a.drawn.is_some(), "the pan keeps what's drawn, for moving");
+        a.paint();
+        let moved = a.frame.clone();
+        a.all();
+        a.paint();
+        assert!(moved == a.frame, "moving and filling in differs from drawing it all");
+        // A toast that goes as the picture pans isn't moved along with it.
+        if a.ensure_text().is_some() {
+            a.toast("Copied big.jpg");
+            a.paint();
+            let gone = a.toast.as_ref().unwrap().1;
+            a.expire(gone);
+            a.view.pan(25.0, -13.0, (600, 600), a.win);
+            a.after_view_change();
+            a.paint();
+            let moved = a.frame.clone();
+            a.all();
+            a.paint();
+            assert!(moved == a.frame, "a toast's pixels were left behind");
+        }
+    }
+
+    #[test]
+    fn only_moving_zooming_and_panning_repeat() {
+        let none = Mods::default();
+        let ctrl = Mods { ctrl: true, ..Default::default() };
+        for sym in [k::KEY_Right, k::KEY_Left, k::KEY_Up, k::KEY_Down, k::KEY_Page_Down, k::KEY_n, k::KEY_plus, k::KEY_minus, k::KEY_KP_Add] {
+            assert!(key_repeats(sym, none), "{sym:#x}");
+        }
+        for sym in [k::KEY_Delete, k::KEY_KP_Delete, k::KEY_g, k::KEY_i, k::KEY_space, k::KEY_question, k::KEY_Escape, k::KEY_q, k::KEY_Return, k::KEY_0, k::KEY_1] {
+            assert!(!key_repeats(sym, none), "{sym:#x}");
+        }
+        for sym in [k::KEY_z, k::KEY_c, k::KEY_Right] {
+            assert!(!key_repeats(sym, ctrl), "Ctrl {sym:#x}");
+        }
+    }
 
     #[test]
     fn sizes_read_like_a_file_manager() {

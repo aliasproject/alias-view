@@ -60,7 +60,7 @@ pub fn parse(data: &[u8]) -> Exif {
             _ => {}
         }
     }
-    out.taken = original.or(date).map(|d| pretty_date(&d));
+    out.taken = original.or(date).and_then(|d| pretty_date(&d));
     out.camera = match (make, model) {
         // Most models already start with the make, as "Canon EOS R5" does.
         (Some(make), Some(model)) if model.to_lowercase().starts_with(&make.to_lowercase().split_whitespace().next().unwrap_or("").to_string()) => Some(model),
@@ -70,13 +70,18 @@ pub fn parse(data: &[u8]) -> Exif {
     out
 }
 
-/// EXIF's "2026:11:27 12:34:56" as "2026-11-27 12:34".
-fn pretty_date(d: &str) -> String {
-    let b = d.as_bytes();
-    if b.len() >= 16 && b[4] == b':' && b[7] == b':' {
-        return format!("{}-{}-{} {}", &d[0..4], &d[5..7], &d[8..10], &d[11..16]);
+/// EXIF's "2026:11:27 12:34:56" as "2026-11-27 12:34". Anything else, such as the
+/// blanks a camera without a clock writes, is no date. Checked byte by byte: the text
+/// came through a lossy conversion, so slicing it by position could split a character.
+fn pretty_date(d: &str) -> Option<String> {
+    let b = d.as_bytes().get(..16)?;
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    let shape = b[4] == b':' && b[7] == b':' && b[10] == b' ' && b[13] == b':';
+    if !(shape && digits(0..4) && digits(5..7) && digits(8..10) && digits(11..13) && digits(14..16)) {
+        return None;
     }
-    d.to_string()
+    // All ASCII now, so these are whole characters.
+    Some(format!("{}-{}-{} {}", &d[0..4], &d[5..7], &d[8..10], &d[11..16]))
 }
 
 /// Whether an orientation swaps width and height.
@@ -85,13 +90,13 @@ pub fn transposes(o: u8) -> bool {
 }
 
 /// Turns a picture as stored into the picture as meant to be seen.
-pub fn orient(p: Pixels, o: u8) -> Pixels {
+pub fn orient(p: Pixels, o: u8) -> Result<Pixels, String> {
     if o <= 1 || o > 8 {
-        return p;
+        return Ok(p);
     }
     let (w, h) = (p.w as usize, p.h as usize);
     let (dw, dh) = if transposes(o) { (h, w) } else { (w, h) };
-    let mut out = vec![0u32; w * h];
+    let mut out = crate::pixels::try_vec(0u32, w * h)?;
     for y in 0..dh {
         for x in 0..dw {
             // Where this displayed pixel was in the stored picture.
@@ -107,7 +112,7 @@ pub fn orient(p: Pixels, o: u8) -> Pixels {
             out[y * dw + x] = p.px[sy * w + sx];
         }
     }
-    Pixels { w: dw as u32, h: dh as u32, px: out, opaque: p.opaque }
+    Ok(Pixels { w: dw as u32, h: dh as u32, px: out, opaque: p.opaque })
 }
 
 #[cfg(test)]
@@ -178,6 +183,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dates_are_read_only_in_exifs_own_shape() {
+        assert_eq!(pretty_date("2026:11:27 09:15:42").as_deref(), Some("2026-11-27 09:15"));
+        assert_eq!(pretty_date("2026:11:27 09:15").as_deref(), Some("2026-11-27 09:15"));
+        assert_eq!(pretty_date("    :  :     :  :  "), None, "a camera without a clock");
+        assert_eq!(pretty_date("2026:11"), None);
+        assert_eq!(pretty_date("2026-11-27 09:15:42"), None);
+        // A replacement character from a bad byte straddling the cut at 16 used to panic.
+        assert_eq!(pretty_date("2026:11:27 09:1\u{fffd}"), None);
+        let mut block = tiff(true, 1, "a", "b", "2026:11:27 09:15:42");
+        let at = block.len() - 5;
+        block[at] = 0xff;
+        assert_eq!(parse(&block).taken, None);
+    }
+
     /// A 3x2 picture whose pixels name their own stored position.
     fn sample() -> Pixels {
         Pixels { w: 3, h: 2, px: vec![0, 1, 2, 10, 11, 12], opaque: true }
@@ -198,7 +218,7 @@ mod tests {
             (8, 2, &[2, 12, 1, 11, 0, 10]),
         ];
         for (o, w, px) in expect {
-            let out = orient(sample(), o);
+            let out = orient(sample(), o).unwrap();
             assert_eq!((out.w, out.px.as_slice()), (w, px), "orientation {o}");
             assert_eq!(transposes(o), w == 2);
         }
@@ -206,8 +226,8 @@ mod tests {
 
     #[test]
     fn orientations_six_and_eight_undo_each_other() {
-        let there = orient(sample(), 6);
+        let there = orient(sample(), 6).unwrap();
         // 6 turns clockwise; turning that anticlockwise is 8.
-        assert_eq!(orient(there, 8).px, sample().px);
+        assert_eq!(orient(there, 8).unwrap().px, sample().px);
     }
 }

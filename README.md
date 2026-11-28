@@ -35,6 +35,11 @@ JPEG, PNG, WebP (still and animated), GIF (animated), BMP, TIFF, ICO, AVIF, HEIC
 JPEG XL and SVG. EXIF orientation is applied for JPEG, WebP and TIFF; for HEIC and AVIF,
 libheif applies the file's own rotation and mirroring, which HEIF uses in place of EXIF's.
 
+Any picture up to 268 megapixels (2^28 pixels, 1 GiB decoded) opens at full size. A
+file that claims more is shown at screen size where its format allows that without
+holding the whole picture (baseline JPEG, PNG that isn't interlaced); zooming in then enlarges the screen
+copy and says why, and copying offers only the file itself.
+
 ## How it's fast
 
 Measured with `make startup` in a headless sway (1920x1080, pixman), three runs each, on
@@ -76,7 +81,10 @@ after 1 s, and 0.33 s of CPU, most of it decoding the two neighbours.
 - **HEIC and AVIF decode in a helper process** (`aliasview --decode-helper`), with the
   codec's own threads, and come back as YCbCr converted and shrunk a row at a time.
   libheif leaves tens of megabytes in the C allocator after a big picture; the helper
-  gives it all back when it exits, and a crash in a C codec can't take the window down.
+  gives it all back when it exits. A crash in libheif or its codecs ends the helper,
+  not the window, and a helper that hangs is killed after 30 s; it may write to 4 GiB.
+  Every other format decodes in the viewer's own process, where a decoder bug that
+  panics still closes the window (release builds abort on panic).
 
 `make benchmark` (decode alone, 24 MP, median of three runs, in milliseconds and MB;
 RSS is after the decode with the result held, peak includes the HEIC/AVIF helper):

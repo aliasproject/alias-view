@@ -27,6 +27,9 @@ pub enum Error {
     /// Valid, but a kind this decoder leaves to the general one.
     Unsupported(&'static str),
     Invalid(&'static str),
+    /// Past `pixels::MAX_PIXELS`, or more memory than the system gives.
+    TooBig,
+    NoMemory,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +63,11 @@ impl Huff {
         for len in 1..=16usize {
             let n = counts[len - 1] as usize;
             h.valoff[len] = k as i32 - code;
+            // More codes of this length than there's room for: the table is
+            // over-subscribed, and its codes would run past the lookup table.
+            if code + n as i32 > (1 << len) {
+                return Err(Error::Invalid("bad Huffman table"));
+            }
             for _ in 0..n {
                 if len as u32 <= LUT_BITS {
                     let shift = LUT_BITS - len as u32;
@@ -73,9 +81,6 @@ impl Huff {
             }
             if n > 0 {
                 h.maxcode[len] = code - 1;
-            }
-            if code > (1 << len) {
-                return Err(Error::Invalid("bad Huffman table"));
             }
             code <<= 1;
         }
@@ -235,6 +240,10 @@ impl Jpeg {
         }
         if j.comps.len() == 4 {
             return Err(Error::Unsupported("CMYK"));
+        }
+        // Colour conversion here knows grey and three components; two is valid but rare.
+        if j.comps.len() == 2 {
+            return Err(Error::Unsupported("two components"));
         }
         if j.scan.len() != j.comps.len() {
             return Err(Error::Unsupported("several scans"));
@@ -431,8 +440,11 @@ impl Jpeg {
             return Err(Error::Invalid("too many blocks per MCU"));
         }
         let total = lay.mcux as u64 * lay.mcuy as u64 * lay.slots.len() as u64;
-        if total > (1 << 28) {
-            return Err(Error::Unsupported("too big"));
+        // The samples are a byte each, a block's worth per block: held to the same limit
+        // as a decoded picture's bytes, so a header can't ask for gigabytes.
+        let nn = (n * n) as u64;
+        if total.saturating_mul(nn) > crate::pixels::MAX_BYTES || target.0 as u64 * target.1 as u64 > crate::pixels::MAX_PIXELS {
+            return Err(Error::TooBig);
         }
         let ent = Entropy::unstuff(&file[self.entropy.min(file.len())..], threads);
         let tables: Vec<SlotTables> = lay
@@ -457,15 +469,16 @@ impl Jpeg {
             decode_restarts(&ctx, &ent, self.restart as u64 * lay.slots.len() as u64, total, n, k, &qt, &idct, threads)
         } else {
             decode_blind(&ctx, total, n, k, &qt, &idct, threads)
-        };
+        }
+        .ok_or(Error::NoMemory)?;
         drop(ent);
         let (sw, sh) = self.scaled_size(n);
         let target = if target.0 <= sw && target.1 <= sh && target.0 > 0 && target.1 > 0 { target } else { (sw, sh) };
-        Ok(self.colour(&lay, &samples, n, target, threads))
+        self.colour(&lay, &samples, n, target, threads)
     }
 
     /// Turns the decoded blocks into pixels, MCU row by MCU row on every core.
-    fn colour(&self, lay: &Layout, samples: &[u8], n: u32, target: (u32, u32), threads: usize) -> crate::pixels::Pixels {
+    fn colour(&self, lay: &Layout, samples: &[u8], n: u32, target: (u32, u32), threads: usize) -> Result<crate::pixels::Pixels, Error> {
         let (w, h) = self.scaled_size(n);
         let bpm = lay.slots.len();
         let nn = n as usize * n as usize;
@@ -577,7 +590,7 @@ impl Jpeg {
                 }
             }
         };
-        let mut out = crate::pixels::Pixels::new(target.0, target.1, true);
+        let mut out = crate::pixels::Pixels::new(target.0, target.1, true).map_err(|_| Error::NoMemory)?;
         if target == (w, h) {
             let threads = threads.clamp(1, 16).min(h as usize).max(1);
             let per = (h as usize).div_ceil(threads);
@@ -595,7 +608,7 @@ impl Jpeg {
             // Colour and shrink in one pass, so the N/8 picture never exists whole.
             crate::pixels::area_from(&row, w, h, (0.0, 0.0, w as f64, h as f64), &mut out.px, target.0, target.1, threads);
         }
-        out
+        Ok(out)
     }
 }
 
@@ -930,14 +943,16 @@ struct Part {
 /// Keep mode holds the needed coefficients of every block from the first pass. Past a
 /// quarter of the picture's size, that's more memory than decoding twice is time, so
 /// bigger scales decode the stream again from the resolved seams instead.
-fn decode_blind(ctx: &Ctx, total: u64, n: u32, k: usize, qt: &[&[u16; 64]], idct: &Idct, threads: usize) -> Vec<u8> {
+fn decode_blind(ctx: &Ctx, total: u64, n: u32, k: usize, qt: &[&[u16; 64]], idct: &Idct, threads: usize) -> Option<Vec<u8>> {
     let keep = if k <= 24 { Some(k + 1) } else { None };
     let data_bits = (ctx.data.len() as u64 - 16) * 8;
     let pieces = threads.clamp(1, 64).min((ctx.data.len() / 32768).max(1));
     let cut = |p: usize| data_bits / 8 * p as u64 / pieces as u64 * 8;
     const MAX_MARKS: usize = 4096;
     let bpm = ctx.tables.len() as u64;
-    let est = |p: usize| ((total as f64) * ((cut(p + 1) - cut(p)) as f64 / data_bits as f64) * 1.05) as usize + 64;
+    // Blocks a piece will likely hold, for sizing its buffers. A block takes two bits at
+    // the least, so a small file claiming a huge picture can't make them huge.
+    let est = |p: usize| ((((total as f64) * ((cut(p + 1) - cut(p)) as f64 / data_bits as f64) * 1.05) as u64).min((cut(p + 1) - cut(p)) / 2) + 64) as usize;
 
     // Pass one: every piece decoded blind, the first one for real.
     struct Blind {
@@ -1008,7 +1023,7 @@ fn decode_blind(ctx: &Ctx, total: u64, n: u32, k: usize, qt: &[&[u16; 64]], idct
         }
     }
     let nn = (n * n) as usize;
-    let mut samples = vec![128u8; total as usize * nn];
+    let mut samples = crate::pixels::try_vec(128u8, total as usize * nn).ok()?;
     // Pass three: each part transformed, or decoded again, into its own stretch.
     let mut outs: Vec<(&Part, &mut [u8])> = Vec::new();
     let mut remaining: &mut [u8] = &mut samples;
@@ -1046,7 +1061,7 @@ fn decode_blind(ctx: &Ctx, total: u64, n: u32, k: usize, qt: &[&[u16; 64]], idct
             }
         }
     });
-    samples
+    Some(samples)
 }
 
 /// Decodes a part again from its resolved start, straight into its samples. The start
@@ -1064,9 +1079,9 @@ fn redecode(ctx: &Ctx, part: &Part, out: &mut [u8], n: u32, k: usize, qt: &[&[u1
 
 /// With restart markers the seams are given: each interval starts fresh at a known byte.
 #[allow(clippy::too_many_arguments)]
-fn decode_restarts(ctx: &Ctx, ent: &Entropy, per_interval: u64, total: u64, n: u32, k: usize, qt: &[&[u16; 64]], idct: &Idct, threads: usize) -> Vec<u8> {
+fn decode_restarts(ctx: &Ctx, ent: &Entropy, per_interval: u64, total: u64, n: u32, k: usize, qt: &[&[u16; 64]], idct: &Idct, threads: usize) -> Option<Vec<u8>> {
     let nn = (n * n) as usize;
-    let mut samples = vec![128u8; total as usize * nn];
+    let mut samples = crate::pixels::try_vec(128u8, total as usize * nn).ok()?;
     let mut starts = vec![0usize];
     starts.extend_from_slice(&ent.restarts);
     let intervals = starts.len();
@@ -1100,7 +1115,7 @@ fn decode_restarts(ctx: &Ctx, ent: &Entropy, per_interval: u64, total: u64, n: u
             });
         }
     });
-    samples
+    Some(samples)
 }
 
 /// The inverse DCT at N/8 scale: the lowest NxN coefficients through an N-point
@@ -1327,6 +1342,55 @@ mod tests {
             let _ = j.decode(&flipped, 8, (200, 150), 4);
         }
         assert!(Jpeg::parse(b"not a jpeg").is_err());
+    }
+
+    /// Where the first segment with `marker` starts: its 0xFF.
+    fn find_marker(data: &[u8], marker: u8) -> usize {
+        data.windows(2).position(|w| w == [0xFF, marker]).expect("marker")
+    }
+
+    #[test]
+    fn an_over_subscribed_huffman_table_is_an_error() {
+        // Three one-bit codes can't exist; the total stays the same so only the shape is
+        // wrong. Filling the lookup table for them used to run off its end.
+        let mut data = encode(64, 48, SamplingFactor::R_4_2_0, None, false);
+        let counts = find_marker(&data, 0xC4) + 5;
+        let from = (1..16).find(|&i| data[counts + i] >= 3).expect("a length with three codes");
+        data[counts + from] -= 3;
+        data[counts] += 3;
+        assert_eq!(Jpeg::parse(&data).err(), Some(Error::Invalid("bad Huffman table")));
+        assert!(Jpeg::header_only(&data).is_err());
+    }
+
+    #[test]
+    fn two_components_go_to_the_general_decoder() {
+        // A grey JPEG given a second component in its frame and scan headers.
+        let grey = encode(64, 48, SamplingFactor::R_4_4_4, None, true);
+        let (sof, sos) = (find_marker(&grey, 0xC0), find_marker(&grey, 0xDA));
+        let mut two = grey[..sof].to_vec();
+        let sof_len = u16::from_be_bytes([grey[sof + 2], grey[sof + 3]]) as usize;
+        let mut seg = grey[sof + 4..sof + 2 + sof_len].to_vec();
+        seg[5] = 2;
+        seg.extend_from_slice(&[9, 0x11, 0]);
+        two.extend_from_slice(&[0xFF, 0xC0]);
+        two.extend_from_slice(&((seg.len() + 2) as u16).to_be_bytes());
+        two.extend_from_slice(&seg);
+        two.extend_from_slice(&grey[sof + 2 + sof_len..sos]);
+        let sos_len = u16::from_be_bytes([grey[sos + 2], grey[sos + 3]]) as usize;
+        let old = &grey[sos + 4..sos + 2 + sos_len];
+        let mut seg = vec![2, old[1], old[2], 9, 0x00];
+        seg.extend_from_slice(&old[3..]);
+        two.extend_from_slice(&[0xFF, 0xDA]);
+        two.extend_from_slice(&((seg.len() + 2) as u16).to_be_bytes());
+        two.extend_from_slice(&seg);
+        two.extend_from_slice(&grey[sos + 2 + sos_len..]);
+        match Jpeg::parse(&two) {
+            Ok(j) => {
+                let _ = j.decode(&two, 8, (64, 48), 2);
+                panic!("two components should be left to jpeg-decoder");
+            }
+            Err(e) => assert_eq!(e, Error::Unsupported("two components")),
+        }
     }
 
     #[test]
