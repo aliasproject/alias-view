@@ -150,6 +150,13 @@ impl Paths {
         self.home.join(".local/state/aliasos/current")
     }
 
+    /// Whether this is aliasOS, which keeps its theme in the state folder. Elsewhere
+    /// the theme isn't watched at all: watching the nearest parent, as Gannet does,
+    /// would wake the viewer whenever another program writes to the state folder.
+    pub fn on_aliasos(&self) -> bool {
+        self.home.join(".local/state/aliasos").is_dir()
+    }
+
     /// The deepest parts of the theme's path that exist, as Gannet watches them. The
     /// `theme` folder gets replaced, and on a fresh system its parents may appear later.
     /// Higher folders are only watched while nothing below them exists, because other

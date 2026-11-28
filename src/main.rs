@@ -227,7 +227,7 @@ fn run(o: Opening) -> i32 {
     let mut first_frame = true;
     let mut configured_at: Option<Instant> = None;
     // Recolours when aliasOS's theme changes. Started after the first frame, as nothing
-    // before it needs it.
+    // before it needs it, and only on aliasOS.
     let mut theme_paths = Some(theme_paths);
     let mut theme_watch: Option<theme::Watch> = None;
     let mut theme_due: Option<Instant> = None;
@@ -332,7 +332,7 @@ fn run(o: Opening) -> i32 {
                 mark(stamp, "first frame sent");
                 // With no session bus there's no screen reader to talk to, and AccessKit's
                 // helper threads would only wake now and then to find that out.
-                theme_watch = theme_paths.take().and_then(|p| theme::Watch::new(p).ok());
+                theme_watch = theme_paths.take().filter(theme::Paths::on_aliasos).and_then(|p| theme::Watch::new(p).ok());
                 if a11y::session_bus_exists() {
                     a11y = Some(a11y::A11y::start(app.snapshot_tree(), app.focused));
                 }
