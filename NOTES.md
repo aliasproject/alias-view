@@ -21,46 +21,25 @@
 - The machine running these is a desktop with other work going on, so single runs
   wobble by a few milliseconds.
 
-## Questions for Mike
+## Decided (ALI-2314, 2026-11-27)
 
-1. **Floating on Hyprland.** The window asks to float the way xdg-shell allows: it maps
-   with its minimum and maximum size equal, which sway and Hyprland read as "float
-   this", and lifts the limit right after. A window rule in aliasOS
-   (`float` and `center` for `com.aliasproject.view`) would make it certain. Add one?
-2. **Wrap around at the ends?** Next on the last picture (and Previous on the first)
-   stays put and says "This is the last picture". imv wraps. Which do you want?
-3. **The window keeps its size between pictures.** It opens sized to the first picture
-   and stays that size; later pictures fit inside it. Resizing per picture makes the
-   window jump around. Keep it?
-4. **Live theme changes.** Gannet watches the theme folder and recolours when
-   `aliasos-theme-apply` runs; Alias View reads the theme when it starts. Watch it too?
-5. **Trash on other disks.** As the brief says, Delete uses the home Trash only. A file on
-   another disk (a USB stick) isn't moved and the viewer says why. Gannet's
-   `$topdir/.Trash-$uid` handling could be borrowed if you want those too.
-6. **Progressive JPEGs** go to `jpeg-decoder`, which is single-threaded and holds every
-   coefficient: still scaled, but several times slower than the baseline path. Many
-   web and some phone JPEGs are progressive. Extending the parallel decoder to
-   progressive scans is a real piece of work; worth it?
-7. **Making it the default.** Replacing imv as aliasOS's default picture viewer
-   (mimeapps, the package list) is an aliasOS change, not part of this repo. Under
-   ALI-2258, or a ticket of its own?
-8. **Memory for big JPEG XL, AVIF and GIF.** At window size these stay small after
-   decoding, but their decoders peak high on a 24 MP picture: JPEG XL about 590 MB
-   (jxl-oxide works in 32-bit floats), AVIF about 230 MB in the helper, GIF about
-   220 MB. JPEG, HEIC, PNG and BMP peak far lower. Worth chasing, or fine for formats
-   rarely seen at that size?
-9. **Copy offers PNG at full size, made on paste.** Pasting a 24 MP picture takes about
-   half a second while it's encoded; it's also offered as the original file's type
-   (image/jpeg and so on), which is instant. Should it offer the file itself
-   (`text/uri-list`) too, for pasting into Gannet?
-10. **Touchpad scrolling pans when zoomed** rather than zooming; the wheel and pinch
-    zoom. Right for you?
-11. **Smallest window** is 560x420 logical, so the key list fits at every scale; a tiny
-    picture sits centred in it at actual size. OK?
-12. **HEIC orientation.** HEIF says a file's `irot`/`imir` boxes are its orientation and
-    EXIF's tag is to be ignored, and libheif applies them. A file whose EXIF says
-    otherwise shows as HEIF says. Fine?
-13. **A design token file?** The house rule is one `design/tokens.json` per app with a
-    generator. Alias View's colours come from the aliasOS theme at run time, as Gannet's
-    do, and its few sizes are constants in `src/ui.rs`. Gannet has no token file either.
-    Add one for both, or leave it while the colours are the theme's?
+1. **Floating on Hyprland:** yes, with an aliasOS window rule (`float` and `center` for
+   `com.aliasproject.view`), added when Alias View becomes the default (ALI-2317).
+2. **Wrap around at the ends:** yes. A press of Next on the last picture goes to the
+   first and says so; a held key stops at the end.
+3. **The window keeps its size between pictures:** kept.
+4. **Live theme changes:** yes. The theme folder is watched with inotify, as Gannet
+   does, and the viewer recolours with no restart and no idle wakeups.
+5. **Trash on other disks:** yes. A file on another disk goes to that disk's own Trash,
+   as Gannet does.
+6. **Faster progressive JPEGs:** not yet. Measure how common they are under ALI-2316
+   first.
+7. **Making it the default:** its own ticket, ALI-2317.
+8. **Memory for big JPEG XL, AVIF and GIF:** fine for now; revisit before 1.0 for
+   Linux (ALI-2305).
+9. **Copy offers the file too:** yes, as `text/uri-list`, after the picture types.
+10. **Touchpad scrolling pans when zoomed:** kept.
+11. **Smallest window of 560x420:** kept.
+12. **HEIC orientation follows HEIF, not EXIF:** kept.
+13. **A design token file:** yes, under ALI-2315.
+14. **`.svgz`:** opens, with its text.
