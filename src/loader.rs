@@ -109,7 +109,7 @@ impl Loader {
             self.thumb_workers = 2;
             for _ in 0..self.thumb_workers {
                 let (q, t, n) = (self.thumbs.clone(), self.tx.clone(), (self.threads / 4).max(1));
-                let _ = std::thread::Builder::new().name("alias-view-thumb".into()).spawn(move || worker(q, t, n));
+                let _ = std::thread::Builder::new().name("alias-view-grid".into()).spawn(move || worker(q, t, n));
             }
         }
         let (lock, cv) = &*self.thumbs;
