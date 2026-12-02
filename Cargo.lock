@@ -62,7 +62,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 [[package]]
 name = "alias-playback"
 version = "0.1.0"
-source = "git+https://github.com/aliasproject/alias-playback?branch=ali-2358-gpu-media#fd8ddc3d9bcf552af15047f37e5e46114e934f74"
+source = "git+https://github.com/aliasproject/alias-playback?branch=ali-2358-gpu-media#6afd318e86af0b294dce49af3c34b2430cab32c6"
 dependencies = [
  "libc",
  "rustix",
