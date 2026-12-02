@@ -81,6 +81,10 @@ pub struct Media {
     pub error: Option<String>,
     /// The size asked of the helper, so it's only told of changes.
     asked: (u32, u32),
+    /// Released by the compositor while still on screen: given back once replaced.
+    released_early: [bool; VIDEO_SLOTS],
+    /// The box the frame on screen was placed in.
+    placed: Option<Rect>,
 }
 
 impl Media {
@@ -99,6 +103,8 @@ impl Media {
             meta: Meta::default(),
             error: None,
             asked: size,
+            released_early: [false; VIDEO_SLOTS],
+            placed: None,
         };
         match node.and_then(|node| Session::start(&m.path, node, size)) {
             Ok(s) => {
@@ -166,8 +172,24 @@ impl Media {
 
     /// The compositor let a buffer go.
     pub fn released(&mut self, slot: usize) {
-        if self.shown != Some(slot) {
+        if self.shown == Some(slot) {
+            // Some compositors let go of a buffer they've copied while it's still attached:
+            // it goes back once the next frame replaces it, or the slot would be lost.
+            self.released_early[slot] = true;
+        } else if slot < VIDEO_SLOTS {
             self.send(Command::Release(slot));
+        }
+    }
+
+    /// The window or the frame's box changed: the frame on screen moves to the middle of
+    /// the new box, even with no new frame coming (paused, ended, a song's cover).
+    pub fn replace(&mut self, wl: &mut Wl, frame_box: Rect, scale: f64) {
+        if self.placed == Some(frame_box) {
+            return;
+        }
+        if let Some(b) = self.shown.and_then(|s| self.buffers[s]) {
+            wl.video_place(centre(b.width, b.height, frame_box, scale));
+            self.placed = Some(frame_box);
         }
     }
 
@@ -186,8 +208,13 @@ impl Media {
                     let Some(fd) = fds.pop().filter(|_| fds.is_empty()) else { continue };
                     let b = VideoBuffer { width, height, fourcc, modifier, stride, offset };
                     wl.video_begin();
-                    wl.video_buffer(slot, fd, b);
+                    if let Err(why) = wl.video_buffer(slot, fd, b) {
+                        self.error = Some(why);
+                        changed = true;
+                        continue;
+                    }
                     self.buffers[slot] = Some(b);
+                    self.released_early[slot] = false;
                     if self.shown == Some(slot) {
                         self.shown = None;
                     }
@@ -198,9 +225,15 @@ impl Media {
                         continue;
                     };
                     let place = centre(b.width, b.height, frame_box, scale);
-                    // The one shown until now is given back when the compositor releases it.
+                    // The one shown until now is given back when the compositor releases it,
+                    // or now if it already has.
                     if wl.video_frame(slot, place) {
-                        self.shown = Some(slot);
+                        if let Some(old) = self.shown.replace(slot).filter(|o| *o != slot)
+                            && std::mem::take(&mut self.released_early[old])
+                        {
+                            self.send(Command::Release(old));
+                        }
+                        self.placed = Some(frame_box);
                         if self.has_picture != Some(true) {
                             self.has_picture = Some(true);
                             changed = true;
@@ -246,6 +279,12 @@ impl Media {
             }
             self.session = None;
             changed = true;
+        }
+        // A file that can't play shows its reason, not a frozen frame over it.
+        if self.error.is_some() && self.shown.is_some() {
+            self.shown = None;
+            self.placed = None;
+            wl.video_end();
         }
         changed
     }
@@ -302,6 +341,16 @@ mod tests {
         assert_eq!(clock(3723.0), "1:02:03");
         assert_eq!(clock(f64::NAN), "0:00");
         assert_eq!(clock(-4.0), "0:00");
+    }
+
+    #[test]
+    fn a_buffer_let_go_while_on_screen_is_kept_until_replaced() {
+        let mut m = Media::failed("/m/clip.mp4".into(), Kind::Video, "x".into());
+        m.shown = Some(1);
+        m.released(1);
+        assert!(m.released_early[1], "remembered, to give back once the next frame is up");
+        m.released(2);
+        assert!(!m.released_early[2], "one not on screen goes straight back");
     }
 
     #[test]

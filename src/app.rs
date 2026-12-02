@@ -233,6 +233,10 @@ impl App {
             Some((path, _)) if self.media.as_ref().is_some_and(|m| m.path == path) => {}
             Some((path, kind)) => {
                 self.close_media(wl);
+                // Full screen carries from one video to the next; a song has no full screen.
+                if kind != player::Kind::Video && wl.state.fullscreen {
+                    wl.set_fullscreen(false);
+                }
                 let b = self.media_box(kind);
                 let size = (b.w.max(1) as u32, b.h.max(1) as u32);
                 self.media = Some(if wl.can_show_video() {
@@ -246,6 +250,9 @@ impl App {
             None => {
                 if self.media.is_some() {
                     self.close_media(wl);
+                    if wl.state.fullscreen {
+                        wl.set_fullscreen(false);
+                    }
                     self.all();
                     self.a11y_dirty = true;
                 }
@@ -254,6 +261,9 @@ impl App {
         let Some(kind) = self.media.as_ref().map(|m| m.kind) else { return };
         let b = self.media_box(kind);
         let scale = self.scale;
+        if let Some(m) = &mut self.media {
+            m.replace(wl, b, scale);
+        }
         if let Some(m) = &mut self.media
             && m.pump(wl, b, scale)
         {
@@ -270,9 +280,6 @@ impl App {
             }
             drop(old);
             wl.video_end();
-            if wl.state.fullscreen {
-                wl.set_fullscreen(false);
-            }
         }
     }
 
@@ -734,7 +741,8 @@ impl App {
                 }
                 // In a video or song, Left and Right seek; n, p, Page Up and Page Down still
                 // change file (Mike, 2026-12-02).
-                k::KEY_Left | k::KEY_KP_Left | k::KEY_Right | k::KEY_KP_Right => {
+                // Seeking needs a file that's playing; otherwise they change file, as for pictures.
+                k::KEY_Left | k::KEY_KP_Left | k::KEY_Right | k::KEY_KP_Right if m.heard && m.error.is_none() => {
                     let step = crate::tokens::motion::SEEK_STEP.as_secs_f64();
                     m.send(player::gpu::Command::SeekBy(if matches!(sym, k::KEY_Left | k::KEY_KP_Left) { -step } else { step }));
                     return;

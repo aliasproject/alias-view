@@ -111,6 +111,8 @@ struct VideoLayer {
     /// Where it sits, in logical px, and the buffer on it.
     place: Option<(i32, i32, i32, i32)>,
     shown: Option<usize>,
+    /// Buffers replaced while on screen, destroyed when let go, or with the layer.
+    retired: Vec<wl_buffer::WlBuffer>,
 }
 
 /// A video buffer's slot, as its `wl_buffer`'s data.
@@ -182,6 +184,9 @@ pub struct State {
     dmabuf: Option<dmabuf::ZwpLinuxDmabufV1>,
     /// The compositor's main graphics device (`dev_t`), from dmabuf feedback.
     main_device: Option<u64>,
+    /// The dmabuf formats and modifiers the compositor takes, so a buffer it would refuse
+    /// (a protocol error that would close the window) is refused here first.
+    dmabuf_formats: std::collections::HashSet<(u32, u64)>,
     video: Option<VideoLayer>,
     /// In full screen, as the compositor last said.
     pub fullscreen: bool,
@@ -269,6 +274,7 @@ impl Wl {
             subcompositor: None,
             dmabuf: None,
             main_device: None,
+            dmabuf_formats: Default::default(),
             video: None,
             fullscreen: false,
             pending_fullscreen: false,
@@ -416,14 +422,26 @@ impl Wl {
         surface.set_input_region(Some(&empty));
         empty.destroy();
         let viewport = s.viewporter.as_ref().map(|v| v.get_viewport(&surface, &self.qh, ()));
-        s.video = Some(VideoLayer { surface, sub, viewport, buffers: Default::default(), place: None, shown: None });
+        s.video = Some(VideoLayer { surface, sub, viewport, buffers: Default::default(), place: None, shown: None, retired: Vec::new() });
     }
 
     /// The helper described a buffer and sent its dmabuf: makes the `wl_buffer` for it.
-    pub fn video_buffer(&mut self, slot: usize, fd: OwnedFd, b: VideoBuffer) {
-        let (Some(d), Some(v)) = (&self.state.dmabuf, &mut self.state.video) else { return };
+    /// `Err` says why it can't be shown. The helper isn't trusted, and a buffer the
+    /// compositor refuses would be a protocol error, closing the window: the format must be
+    /// one the compositor listed, and the planes must fit in the dmabuf.
+    pub fn video_buffer(&mut self, slot: usize, fd: OwnedFd, b: VideoBuffer) -> Result<(), String> {
+        let formats = &self.state.dmabuf_formats;
+        let (Some(d), Some(v)) = (&self.state.dmabuf, &mut self.state.video) else { return Err("there's no video surface".into()) };
         if slot >= VIDEO_SLOTS {
-            return;
+            return Err("the player sent a buffer it shouldn't have".into());
+        }
+        if !formats.is_empty() && !formats.contains(&(b.fourcc, b.modifier)) {
+            return Err("the desktop can't show frames in the form the player made them".into());
+        }
+        let len = rustix::fs::seek(&fd, rustix::fs::SeekFrom::End(0)).unwrap_or(0);
+        let needs = u64::from(b.offset) + u64::from(b.stride) * u64::from(b.height);
+        if needs > len {
+            return Err("the player sent a frame smaller than it said".into());
         }
         let params = d.create_params(&self.qh, ());
         params.add(fd.as_fd(), 0, b.offset, b.stride, (b.modifier >> 32) as u32, b.modifier as u32);
@@ -431,12 +449,32 @@ impl Wl {
         params.destroy();
         if let Some((old, _)) = v.buffers[slot].replace((wl, b)) {
             // Still on screen: destroyed when the compositor lets it go (see the release).
-            if v.shown != Some(slot) {
+            if v.shown == Some(slot) {
+                v.retired.push(old);
+            } else {
                 old.destroy();
             }
         }
         if v.shown == Some(slot) {
             v.shown = None;
+        }
+        Ok(())
+    }
+
+    /// Moves the frame on screen to `place`, as when the window changes size while paused.
+    pub fn video_place(&mut self, place: (i32, i32, i32, i32)) {
+        let Some(v) = &mut self.state.video else { return };
+        if v.shown.is_none() || v.place == Some(place) {
+            return;
+        }
+        v.sub.set_position(place.0, place.1);
+        if let Some(vp) = &v.viewport {
+            vp.set_destination(place.2.max(1), place.3.max(1));
+        }
+        v.place = Some(place);
+        v.surface.commit();
+        if let Some(p) = &self.state.surface {
+            p.commit();
         }
     }
 
@@ -468,6 +506,9 @@ impl Wl {
     pub fn video_end(&mut self) {
         let Some(v) = self.state.video.take() else { return };
         for (wl, _) in v.buffers.into_iter().flatten() {
+            wl.destroy();
+        }
+        for wl in v.retired {
             wl.destroy();
         }
         if let Some(vp) = v.viewport {
@@ -772,18 +813,41 @@ ignore_events!(
     wl_subcompositor::WlSubcompositor,
     wl_subsurface::WlSubsurface,
     wl_region::WlRegion,
-    dmabuf::ZwpLinuxDmabufV1,
     dmabuf_params::ZwpLinuxBufferParamsV1,
 );
+
+impl Dispatch<dmabuf::ZwpLinuxDmabufV1, ()> for State {
+    fn event(s: &mut State, _: &dmabuf::ZwpLinuxDmabufV1, e: dmabuf::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+        // Version 3 lists formats as events; version 4 sends the table instead.
+        if let dmabuf::Event::Modifier { format, modifier_hi, modifier_lo } = e {
+            s.dmabuf_formats.insert((format, (u64::from(modifier_hi) << 32) | u64::from(modifier_lo)));
+        }
+    }
+}
 
 impl Dispatch<dmabuf_feedback::ZwpLinuxDmabufFeedbackV1, ()> for State {
     fn event(s: &mut State, _: &dmabuf_feedback::ZwpLinuxDmabufFeedbackV1, e: dmabuf_feedback::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         // The format table's descriptor is dropped with the event: formats are the
         // helper's choice, and every compositor takes XRGB8888.
-        if let dmabuf_feedback::Event::MainDevice { device } = e
-            && let Ok(bytes) = <[u8; 8]>::try_from(device.as_slice())
-        {
-            s.main_device = Some(u64::from_ne_bytes(bytes));
+        match e {
+            dmabuf_feedback::Event::MainDevice { device } => {
+                if let Ok(bytes) = <[u8; 8]>::try_from(device.as_slice()) {
+                    s.main_device = Some(u64::from_ne_bytes(bytes));
+                }
+            }
+            // Read rather than mapped, as this file has no unsafe code: 16 bytes an entry,
+            // the format (u32), padding, then the modifier (u64).
+            dmabuf_feedback::Event::FormatTable { fd, size } => {
+                let mut table = vec![0u8; (size as usize).min(1 << 20)];
+                if File::from(fd).read_exact_at(&mut table, 0).is_ok() {
+                    for e in table.as_chunks::<16>().0 {
+                        let format = u32::from_ne_bytes([e[0], e[1], e[2], e[3]]);
+                        let modifier = u64::from_ne_bytes([e[8], e[9], e[10], e[11], e[12], e[13], e[14], e[15]]);
+                        s.dmabuf_formats.insert((format, modifier));
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -797,6 +861,9 @@ impl Dispatch<wl_buffer::WlBuffer, VideoSlot> for State {
             if current {
                 s.inputs.push_back(Input::VideoReleased(slot.0));
             } else {
+                if let Some(v) = &mut s.video {
+                    v.retired.retain(|r| r != b);
+                }
                 b.destroy();
             }
         }
