@@ -408,9 +408,10 @@ impl Wl {
         }
     }
 
-    /// Whether video can be shown: the compositor takes dmabufs and subsurfaces.
+    /// Whether video can be shown: the compositor takes dmabufs and subsurfaces, and can
+    /// scale a surface (viewporter), which places a frame at any window scale.
     pub fn can_show_video(&self) -> bool {
-        self.state.dmabuf.is_some() && self.state.subcompositor.is_some()
+        self.state.dmabuf.is_some() && self.state.subcompositor.is_some() && self.state.viewporter.is_some()
     }
 
     /// The render node of the card the compositor draws with, when it said which. The
