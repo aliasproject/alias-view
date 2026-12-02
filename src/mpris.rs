@@ -26,8 +26,6 @@ pub enum Request {
     Pause,
     Next,
     Previous,
-    /// By this many seconds.
-    SeekBy(f64),
     /// To this many seconds from the start.
     SeekTo(f64),
     /// 0 to 100.
@@ -48,7 +46,7 @@ pub struct Now {
     pub album: Option<String>,
     pub length: f64,
     pub position: f64,
-    /// 0 to 100.
+    /// 0 to 100; 0 while muted.
     pub volume: f64,
     pub can_go_next: bool,
     pub can_go_previous: bool,
@@ -196,15 +194,26 @@ impl Player {
         self.0.ask(Request::Play);
     }
 
+    /// Past the end is the next track, and before the start the start, as the spec says.
     fn seek(&self, offset: i64) {
-        self.0.ask(Request::SeekBy(offset as f64 / US));
+        let now = self.0.now();
+        if now.status == "Stopped" {
+            return;
+        }
+        let to = now.position + offset as f64 / US;
+        if now.length > 0.0 && to > now.length {
+            self.0.ask(Request::Next);
+        } else {
+            self.0.ask(Request::SeekTo(to.max(0.0)));
+        }
     }
 
+    /// Only for the track playing now, and only within it, as the spec says.
     fn set_position(&self, track_id: ObjectPath<'_>, position: i64) {
-        // Only for the track playing now, as the spec says.
         let now = self.0.now();
-        if track_id.as_str() == format!("/com/aliasproject/view/track/{}", now.track) && position >= 0 {
-            self.0.ask(Request::SeekTo(position as f64 / US));
+        let at = position as f64 / US;
+        if now.status != "Stopped" && track_id.as_str() == format!("/com/aliasproject/view/track/{}", now.track) && position >= 0 && at <= now.length {
+            self.0.ask(Request::SeekTo(at));
         }
     }
 
@@ -251,7 +260,12 @@ impl Player {
     #[zbus(property)]
     fn set_volume(&self, v: f64) {
         if v.is_finite() {
-            self.0.ask(Request::Volume((v * 100.0).clamp(0.0, 100.0)));
+            let v = (v * 100.0).clamp(0.0, 100.0);
+            // Known at once, so the change signal sent after this setter has the new value.
+            if let Ok(mut n) = self.0.now.lock() {
+                n.volume = v;
+            }
+            self.0.ask(Request::Volume(v));
         }
     }
 
@@ -299,26 +313,41 @@ pub struct Mpris {
 }
 
 impl Mpris {
+    /// Joins the session bus on a thread of its own, so a slow bus never holds up the
+    /// window: the result arrives on the receiver, with a wake.
+    pub fn spawn() -> Receiver<Option<Mpris>> {
+        let (tx, rx) = channel();
+        let _ = std::thread::Builder::new().name("alias-view-mpris".into()).spawn(move || {
+            let _ = tx.send(Mpris::start());
+            crate::wake::wake();
+        });
+        rx
+    }
+
+    /// Where playback is, for controllers that read Position: stored, never signalled.
+    pub fn set_position(&self, at: f64) {
+        if let Ok(mut n) = self.shared.now.lock() {
+            n.position = at;
+        }
+    }
+
+    /// A seek went to `at` seconds: tells controllers, which otherwise only read Position.
+    pub fn seeked(&self, at: f64) {
+        let Ok(iface) = self.conn.object_server().interface::<_, Player>(PATH) else { return };
+        let _ = zbus::block_on(Player::seeked(iface.signal_emitter(), (at * US) as i64));
+    }
+
     /// Joins the session bus. `None` if there isn't one or the name can't be had.
-    pub fn start() -> Option<Mpris> {
+    fn start() -> Option<Mpris> {
         let (tx, requests) = channel();
         let shared = Arc::new(Shared { now: Mutex::new(Now { status: "Stopped", ..Now::default() }), tx: Mutex::new(tx) });
         let name = format!("org.mpris.MediaPlayer2.alias_view.instance{}", std::process::id());
-        let conn = zbus::blocking::connection::Builder::session()
-            .ok()?
-            .name(name)
-            .ok()?
-            .serve_at(PATH, Root(shared.clone()))
-            .ok()?
-            .serve_at(PATH, Player(shared.clone()))
-            .ok()?
-            .build()
-            .ok()?;
+        let conn = zbus::blocking::connection::Builder::session().ok()?.name(name).ok()?.serve_at(PATH, Root(shared.clone())).ok()?.serve_at(PATH, Player(shared.clone())).ok()?.build().ok()?;
         Some(Mpris { conn, shared, requests })
     }
 
-    /// What's playing now. Signals what changed; a jump in position other than by playing
-    /// is signalled as `Seeked`.
+    /// What's playing now. Signals each property that changed, once. Position isn't
+    /// signalled (MPRIS has controllers read it); a seek is, with [`Mpris::seeked`].
     pub fn update(&self, now: Now) {
         let before = {
             let Ok(mut n) = self.shared.now.lock() else { return };
@@ -330,16 +359,24 @@ impl Mpris {
         let Ok(iface) = self.conn.object_server().interface::<_, Player>(PATH) else { return };
         let player = iface.get();
         let e = iface.signal_emitter();
+        let status = before.status != now.status;
+        let stopped = (before.status == "Stopped") != (now.status == "Stopped");
+        let metadata =
+            stopped || before.track != now.track || before.title != now.title || before.artist != now.artist || before.album != now.album || before.length != now.length || before.path != now.path;
+        let can_seek = stopped || (before.length > 0.0) != (now.length > 0.0);
         zbus::block_on(async {
-            if before.status != now.status {
+            if status {
                 let _ = player.playback_status_changed(e).await;
+            }
+            if stopped {
                 let _ = player.can_play_changed(e).await;
                 let _ = player.can_pause_changed(e).await;
+            }
+            if can_seek {
                 let _ = player.can_seek_changed(e).await;
             }
-            if before.track != now.track || before.title != now.title || before.artist != now.artist || before.album != now.album || before.length != now.length || before.status != now.status {
+            if metadata {
                 let _ = player.metadata_changed(e).await;
-                let _ = player.can_seek_changed(e).await;
             }
             if before.volume != now.volume {
                 let _ = player.volume_changed(e).await;
@@ -350,17 +387,8 @@ impl Mpris {
             if before.can_go_previous != now.can_go_previous {
                 let _ = player.can_go_previous_changed(e).await;
             }
-            if jumped(&before, &now) {
-                let _ = Player::seeked(e, (now.position * US) as i64).await;
-            }
         });
     }
-}
-
-/// A move in position that playing doesn't explain: back at all, or forward by more than a
-/// second beyond what the time since the last report (at most a few tenths) would give.
-fn jumped(before: &Now, now: &Now) -> bool {
-    before.track == now.track && now.status != "Stopped" && (now.position < before.position - 0.5 || now.position > before.position + 1.5)
 }
 
 #[cfg(test)]
@@ -368,7 +396,19 @@ mod tests {
     use super::*;
 
     fn playing() -> Now {
-        Now { status: "Playing", track: 1, path: Some("/m/Night Drive.flac".into()), title: Some("Night Drive".into()), artist: Some("The Test Signals".into()), album: Some("Calibration".into()), length: 221.0, position: 52.0, volume: 80.0, can_go_next: true, can_go_previous: true }
+        Now {
+            status: "Playing",
+            track: 1,
+            path: Some("/m/Night Drive.flac".into()),
+            title: Some("Night Drive".into()),
+            artist: Some("The Test Signals".into()),
+            album: Some("Calibration".into()),
+            length: 221.0,
+            position: 52.0,
+            volume: 80.0,
+            can_go_next: true,
+            can_go_previous: true,
+        }
     }
 
     #[test]
@@ -384,14 +424,5 @@ mod tests {
     fn stopped_has_the_no_track_id_only() {
         let m = Now { status: "Stopped", ..Now::default() }.metadata();
         assert_eq!(m.len(), 1);
-    }
-
-    #[test]
-    fn a_seek_is_told_from_playing_on() {
-        let a = playing();
-        assert!(!jumped(&a, &Now { position: 52.3, ..playing() }), "playing on");
-        assert!(jumped(&a, &Now { position: 57.0, ..playing() }), "forward 5 s");
-        assert!(jumped(&a, &Now { position: 47.0, ..playing() }), "back 5 s");
-        assert!(!jumped(&a, &Now { position: 0.0, track: 2, ..playing() }), "a new track isn't a seek");
     }
 }

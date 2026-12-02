@@ -585,14 +585,50 @@ impl App {
 }
 
 impl App {
+    /// What MPRIS would be told, cheaply: when this is unchanged, so is what it says.
+    pub fn mpris_key(&self) -> Option<(u64, u8, i64, i64, bool, bool, bool)> {
+        let m = self.media.as_ref()?;
+        let phase = match m.phase() {
+            Phase::Opening => 0,
+            Phase::Playing => 1,
+            Phase::Paused => 2,
+            Phase::Ended => 3,
+            Phase::Failed(_) => 4,
+        };
+        let (next, previous) = self.media_neighbours();
+        let tags = m.meta.title.is_some() || m.meta.artist.is_some() || m.meta.album.is_some();
+        Some((self.track, phase, (m.state.duration * 10.0) as i64, if m.state.muted { -1 } else { m.state.volume as i64 }, next.is_some(), previous.is_some(), tags))
+    }
+
+    /// The next and previous video or song in the list, going round, if any other.
+    fn media_neighbours(&self) -> (Option<usize>, Option<usize>) {
+        let n = self.files.len();
+        let is_media = |i: usize| crate::player::kind_of(&self.files[i]).is_some();
+        let next = (1..n).map(|d| (self.cur + d) % n).find(|i| is_media(*i));
+        let previous = (1..n).map(|d| (self.cur + n - d) % n).find(|i| is_media(*i));
+        (next, previous)
+    }
+
+    /// Where playback is, for MPRIS's Position.
+    pub fn mpris_position(&self) -> Option<f64> {
+        let m = self.media.as_ref()?;
+        Some(if m.state.ended { m.state.duration } else { m.state.position })
+    }
+
+    /// Where the last seek went, for MPRIS's Seeked signal.
+    pub fn take_seeked(&mut self) -> Option<f64> {
+        self.media.as_mut()?.take_seeked()
+    }
+
     /// What's playing, for MPRIS.
     pub fn mpris_now(&self) -> crate::mpris::Now {
-        let many = self.files.len() > 1;
         let Some(m) = &self.media else { return crate::mpris::Now { status: "Stopped", ..Default::default() } };
+        let (next, previous) = self.media_neighbours();
         let status = match m.phase() {
-            Phase::Playing => "Playing",
+            // Opening plays once loaded, unless paused meanwhile.
+            Phase::Playing | Phase::Opening => "Playing",
             Phase::Failed(_) => "Stopped",
-            _ => "Paused",
+            Phase::Paused | Phase::Ended => "Paused",
         };
         crate::mpris::Now {
             status,
@@ -603,13 +639,14 @@ impl App {
             album: m.meta.album.clone(),
             length: m.state.duration.max(0.0),
             position: if m.state.ended { m.state.duration } else { m.state.position },
-            volume: m.state.volume,
-            can_go_next: many,
-            can_go_previous: many,
+            volume: if m.state.muted { 0.0 } else { m.state.volume },
+            can_go_next: next.is_some(),
+            can_go_previous: previous.is_some(),
         }
     }
 
-    /// A media controller (the bar, playerctl, the screensaver) asked for something.
+    /// A media controller (the bar, playerctl, the screensaver) asked for something. Next
+    /// and Previous go to the next video or song, past any pictures between.
     pub fn mpris_request(&mut self, r: crate::mpris::Request) {
         use crate::mpris::Request;
         if r == Request::Quit {
@@ -622,31 +659,32 @@ impl App {
         match r {
             Request::PlayPause => self.toggle_media(),
             Request::Play => {
-                if self.media.as_ref().is_some_and(|m| m.phase() != Phase::Playing) {
-                    self.toggle_media();
+                if let Some(m) = &mut self.media {
+                    m.play();
                 }
             }
             Request::Pause => {
-                if self.media.as_ref().is_some_and(|m| m.phase() == Phase::Playing) {
-                    self.toggle_media();
+                if let Some(m) = &mut self.media {
+                    m.pause();
                 }
             }
-            Request::Next => self.step(1, false),
-            Request::Previous => self.step(-1, false),
-            Request::SeekBy(s) => {
-                if let Some(m) = &mut self.media {
-                    m.seek_by(s);
+            Request::Next | Request::Previous => {
+                let (next, previous) = self.media_neighbours();
+                if let Some(i) = if r == Request::Next { next } else { previous } {
+                    self.go(i);
                 }
             }
             Request::SeekTo(s) => {
                 if let Some(m) = &mut self.media {
                     m.seek_to(s);
                 }
+                self.seek_said_at = Some(Instant::now() + motion::SEEK_ANNOUNCE);
             }
             Request::Volume(v) => {
-                if let Some(m) = &mut self.media {
-                    m.set_volume(v);
-                }
+                let Some(m) = &mut self.media else { return };
+                m.set_volume(v);
+                let said = format!("Volume {:.0}%", m.state.volume);
+                self.say(said);
             }
             Request::Quit => {}
         }
@@ -669,5 +707,16 @@ mod tests {
         assert!(!may_hide(Kind::Music, &Phase::Playing, None, None));
         assert!(!may_hide(Kind::Video, &Phase::Playing, Some(Control::Play), None));
         assert!(!may_hide(Kind::Video, &Phase::Playing, None, Some(Control::Position)));
+    }
+
+    #[test]
+    fn media_controllers_skip_pictures_and_go_round() {
+        let files: Vec<std::path::PathBuf> = ["a.mp4", "b.jpg", "c.flac", "d.png"].iter().map(|f| std::path::PathBuf::from(format!("/m/{f}"))).collect();
+        let mut app = App::new(files, 2, crate::theme::builtin(true), crate::loader::Loader::new(1), 1);
+        assert_eq!(app.media_neighbours(), (Some(0), Some(0)), "from the song, the video either way");
+        app.cur = 0;
+        assert_eq!(app.media_neighbours(), (Some(2), Some(2)));
+        app.files = vec!["/m/only.mp4".into(), "/m/x.jpg".into()];
+        assert_eq!(app.media_neighbours(), (None, None), "no other video or song");
     }
 }

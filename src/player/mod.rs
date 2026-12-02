@@ -85,6 +85,8 @@ pub struct Media {
     asked: (u32, u32),
     /// A song that ended has gone on to the next one (or found none), once.
     pub advanced: bool,
+    /// Where a seek just went, for MPRIS's Seeked signal.
+    seeked: Option<f64>,
     /// Released by the compositor while still on screen: given back once replaced.
     released_early: [bool; VIDEO_SLOTS],
     /// The box the frame on screen was placed in.
@@ -108,6 +110,7 @@ impl Media {
             error: None,
             asked: size,
             advanced: false,
+            seeked: None,
             released_early: [false; VIDEO_SLOTS],
             placed: None,
         };
@@ -165,6 +168,28 @@ impl Media {
         }
     }
 
+    /// Plays, whatever the state: from the start after the end. Opening, it plays once
+    /// loaded, as it would anyway.
+    pub fn play(&mut self) {
+        match self.phase() {
+            Phase::Ended => self.toggle(),
+            Phase::Paused | Phase::Opening => self.send(Command::Play),
+            Phase::Playing | Phase::Failed(_) => {}
+        }
+    }
+
+    /// Pauses, opening too, so it stays paused once loaded.
+    pub fn pause(&mut self) {
+        if matches!(self.phase(), Phase::Playing | Phase::Opening) {
+            self.send(Command::Pause);
+        }
+    }
+
+    /// Where the last seek went, once.
+    pub fn take_seeked(&mut self) -> Option<f64> {
+        self.seeked.take()
+    }
+
     /// Seeks by `by` seconds, and shows the new position at once.
     pub fn seek_by(&mut self, by: f64) {
         if !self.heard {
@@ -182,6 +207,7 @@ impl Media {
         let at = at.clamp(0.0, self.state.duration.max(0.0));
         self.send(Command::SeekTo(at));
         self.state.position = at;
+        self.seeked = Some(at);
         self.state.ended = self.state.ended && at >= self.state.duration;
     }
 

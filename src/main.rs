@@ -245,6 +245,8 @@ fn run(o: Opening) -> i32 {
     let mut folder_of = o.folder_of;
     let mut a11y: Option<a11y::A11y> = None;
     let mut mpris: Option<mpris::Mpris> = None;
+    let mut mpris_joining: Option<Receiver<Option<mpris::Mpris>>> = None;
+    let mut mpris_said = None;
     let mut mpris_tried = false;
     let mut first_frame = true;
     let mut configured_at: Option<Instant> = None;
@@ -289,17 +291,34 @@ fn run(o: Opening) -> i32 {
         if wl.state.configured {
             app.sync_media(&mut wl);
         }
-        // MPRIS, from the first video or song on, when there's a session bus.
-        if mpris.is_none() && !mpris_tried && app.media.is_some() {
+        // MPRIS, from the first video or song on, when there's a session bus; joined on a
+        // thread, so a slow bus never holds up the window.
+        if !mpris_tried && app.media.is_some() {
             mpris_tried = true;
-            mpris = if a11y::session_bus_exists() { mpris::Mpris::start() } else { None };
+            mpris_joining = a11y::session_bus_exists().then(mpris::Mpris::spawn);
+        }
+        if let Some(rx) = &mpris_joining
+            && let Ok(joined) = rx.try_recv()
+        {
+            mpris = joined;
+            mpris_joining = None;
         }
         if let Some(m) = &mpris {
             let reqs: Vec<_> = m.requests.try_iter().collect();
             for r in reqs {
                 app.mpris_request(r);
             }
-            m.update(app.mpris_now());
+            if let Some(at) = app.take_seeked() {
+                m.seeked(at);
+            }
+            // Built only when something it says changed, not on every wake.
+            let key = app.mpris_key();
+            if key != mpris_said {
+                m.update(app.mpris_now());
+                mpris_said = key;
+            } else if let Some(at) = app.mpris_position() {
+                m.set_position(at);
+            }
         }
         if let Some(a) = &a11y {
             let reqs: Vec<_> = a.actions.try_iter().collect();
