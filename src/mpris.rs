@@ -1,0 +1,397 @@
+//! MPRIS (ALI-2358), so the bar's media controls, `playerctl` and the screensaver's pause
+//! work: org.mpris.MediaPlayer2 and its Player interface on the session bus, as
+//! `org.mpris.MediaPlayer2.alias_view.instance<pid>`.
+//!
+//! It starts when the first video or song opens, never for pictures alone, and only when
+//! there's a session bus. zbus's own thread answers the bus; a request becomes a
+//! [`Request`] the loop reads after a wake, as the screen reader's actions do. The loop
+//! tells it what's playing with [`Mpris::update`], which signals only what changed.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+
+use zbus::object_server::SignalEmitter;
+use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+
+const PATH: &str = "/org/mpris/MediaPlayer2";
+/// MPRIS times are in microseconds.
+const US: f64 = 1_000_000.0;
+
+/// What a media controller asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Request {
+    PlayPause,
+    Play,
+    Pause,
+    Next,
+    Previous,
+    /// By this many seconds.
+    SeekBy(f64),
+    /// To this many seconds from the start.
+    SeekTo(f64),
+    /// 0 to 100.
+    Volume(f64),
+    Quit,
+}
+
+/// What's playing, as MPRIS says it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Now {
+    /// "Playing", "Paused" or "Stopped" (no video or song open).
+    pub status: &'static str,
+    /// Changes with each file, so controllers see a new track.
+    pub track: u64,
+    pub path: Option<String>,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub length: f64,
+    pub position: f64,
+    /// 0 to 100.
+    pub volume: f64,
+    pub can_go_next: bool,
+    pub can_go_previous: bool,
+}
+
+impl Now {
+    fn metadata(&self) -> HashMap<String, OwnedValue> {
+        let mut m = HashMap::new();
+        if self.status == "Stopped" {
+            let none = ObjectPath::from_static_str_unchecked("/org/mpris/MediaPlayer2/TrackList/NoTrack");
+            m.insert("mpris:trackid".into(), owned(Value::from(none)));
+            return m;
+        }
+        let id = format!("/com/aliasproject/view/track/{}", self.track);
+        if let Ok(p) = ObjectPath::try_from(id) {
+            m.insert("mpris:trackid".into(), owned(Value::from(p)));
+        }
+        if self.length > 0.0 {
+            m.insert("mpris:length".into(), owned(Value::from((self.length * US) as i64)));
+        }
+        if let Some(t) = &self.title {
+            m.insert("xesam:title".into(), owned(Value::from(t.as_str())));
+        }
+        if let Some(a) = &self.artist {
+            m.insert("xesam:artist".into(), owned(Value::from(vec![a.as_str()])));
+        }
+        if let Some(a) = &self.album {
+            m.insert("xesam:album".into(), owned(Value::from(a.as_str())));
+        }
+        if let Some(p) = &self.path {
+            let url = format!("file://{}", percent_encode(p));
+            m.insert("xesam:url".into(), owned(Value::from(url)));
+        }
+        m
+    }
+}
+
+fn owned(v: Value<'_>) -> OwnedValue {
+    v.try_to_owned().unwrap_or_else(|_| OwnedValue::from(0u8))
+}
+
+/// A path as a `file://` URL's path: everything but unreserved characters and `/` escaped.
+fn percent_encode(p: &str) -> String {
+    let mut out = String::new();
+    for b in p.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+struct Shared {
+    now: Mutex<Now>,
+    tx: Mutex<Sender<Request>>,
+}
+
+impl Shared {
+    fn ask(&self, r: Request) {
+        if let Ok(tx) = self.tx.lock() {
+            let _ = tx.send(r);
+        }
+        crate::wake::wake();
+    }
+
+    fn now(&self) -> Now {
+        self.now.lock().map(|n| n.clone()).unwrap_or_default()
+    }
+}
+
+struct Root(Arc<Shared>);
+
+#[zbus::interface(name = "org.mpris.MediaPlayer2")]
+impl Root {
+    fn raise(&self) {}
+
+    fn quit(&self) {
+        self.0.ask(Request::Quit);
+    }
+
+    #[zbus(property)]
+    fn can_quit(&self) -> bool {
+        true
+    }
+
+    #[zbus(property)]
+    fn can_raise(&self) -> bool {
+        false
+    }
+
+    #[zbus(property)]
+    fn has_track_list(&self) -> bool {
+        false
+    }
+
+    #[zbus(property)]
+    fn identity(&self) -> &str {
+        "Alias View"
+    }
+
+    #[zbus(property)]
+    fn desktop_entry(&self) -> &str {
+        crate::APP_ID
+    }
+
+    #[zbus(property)]
+    fn supported_uri_schemes(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    #[zbus(property)]
+    fn supported_mime_types(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+struct Player(Arc<Shared>);
+
+#[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+impl Player {
+    fn next(&self) {
+        self.0.ask(Request::Next);
+    }
+
+    fn previous(&self) {
+        self.0.ask(Request::Previous);
+    }
+
+    fn pause(&self) {
+        self.0.ask(Request::Pause);
+    }
+
+    fn play_pause(&self) {
+        self.0.ask(Request::PlayPause);
+    }
+
+    /// There's no stopped state with a file open: Stop pauses, as the screensaver wants.
+    fn stop(&self) {
+        self.0.ask(Request::Pause);
+    }
+
+    fn play(&self) {
+        self.0.ask(Request::Play);
+    }
+
+    fn seek(&self, offset: i64) {
+        self.0.ask(Request::SeekBy(offset as f64 / US));
+    }
+
+    fn set_position(&self, track_id: ObjectPath<'_>, position: i64) {
+        // Only for the track playing now, as the spec says.
+        let now = self.0.now();
+        if track_id.as_str() == format!("/com/aliasproject/view/track/{}", now.track) && position >= 0 {
+            self.0.ask(Request::SeekTo(position as f64 / US));
+        }
+    }
+
+    /// Opening another file isn't offered (no URI schemes are listed).
+    fn open_uri(&self, _uri: &str) {}
+
+    #[zbus(signal)]
+    async fn seeked(emitter: &SignalEmitter<'_>, position: i64) -> zbus::Result<()>;
+
+    #[zbus(property)]
+    fn playback_status(&self) -> String {
+        let s = self.0.now().status;
+        if s.is_empty() { "Stopped".into() } else { s.into() }
+    }
+
+    #[zbus(property)]
+    fn rate(&self) -> f64 {
+        1.0
+    }
+
+    #[zbus(property)]
+    fn set_rate(&self, _rate: f64) {}
+
+    #[zbus(property)]
+    fn minimum_rate(&self) -> f64 {
+        1.0
+    }
+
+    #[zbus(property)]
+    fn maximum_rate(&self) -> f64 {
+        1.0
+    }
+
+    #[zbus(property)]
+    fn metadata(&self) -> HashMap<String, OwnedValue> {
+        self.0.now().metadata()
+    }
+
+    #[zbus(property)]
+    fn volume(&self) -> f64 {
+        self.0.now().volume / 100.0
+    }
+
+    #[zbus(property)]
+    fn set_volume(&self, v: f64) {
+        if v.is_finite() {
+            self.0.ask(Request::Volume((v * 100.0).clamp(0.0, 100.0)));
+        }
+    }
+
+    /// Read when asked; MPRIS sends no signal for it.
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn position(&self) -> i64 {
+        (self.0.now().position * US) as i64
+    }
+
+    #[zbus(property)]
+    fn can_go_next(&self) -> bool {
+        self.0.now().can_go_next
+    }
+
+    #[zbus(property)]
+    fn can_go_previous(&self) -> bool {
+        self.0.now().can_go_previous
+    }
+
+    #[zbus(property)]
+    fn can_play(&self) -> bool {
+        self.0.now().status != "Stopped"
+    }
+
+    #[zbus(property)]
+    fn can_pause(&self) -> bool {
+        self.0.now().status != "Stopped"
+    }
+
+    #[zbus(property)]
+    fn can_seek(&self) -> bool {
+        self.0.now().status != "Stopped" && self.0.now().length > 0.0
+    }
+
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn can_control(&self) -> bool {
+        true
+    }
+}
+
+pub struct Mpris {
+    conn: zbus::blocking::Connection,
+    shared: Arc<Shared>,
+    pub requests: Receiver<Request>,
+}
+
+impl Mpris {
+    /// Joins the session bus. `None` if there isn't one or the name can't be had.
+    pub fn start() -> Option<Mpris> {
+        let (tx, requests) = channel();
+        let shared = Arc::new(Shared { now: Mutex::new(Now { status: "Stopped", ..Now::default() }), tx: Mutex::new(tx) });
+        let name = format!("org.mpris.MediaPlayer2.alias_view.instance{}", std::process::id());
+        let conn = zbus::blocking::connection::Builder::session()
+            .ok()?
+            .name(name)
+            .ok()?
+            .serve_at(PATH, Root(shared.clone()))
+            .ok()?
+            .serve_at(PATH, Player(shared.clone()))
+            .ok()?
+            .build()
+            .ok()?;
+        Some(Mpris { conn, shared, requests })
+    }
+
+    /// What's playing now. Signals what changed; a jump in position other than by playing
+    /// is signalled as `Seeked`.
+    pub fn update(&self, now: Now) {
+        let before = {
+            let Ok(mut n) = self.shared.now.lock() else { return };
+            std::mem::replace(&mut *n, now.clone())
+        };
+        if before == now {
+            return;
+        }
+        let Ok(iface) = self.conn.object_server().interface::<_, Player>(PATH) else { return };
+        let player = iface.get();
+        let e = iface.signal_emitter();
+        zbus::block_on(async {
+            if before.status != now.status {
+                let _ = player.playback_status_changed(e).await;
+                let _ = player.can_play_changed(e).await;
+                let _ = player.can_pause_changed(e).await;
+                let _ = player.can_seek_changed(e).await;
+            }
+            if before.track != now.track || before.title != now.title || before.artist != now.artist || before.album != now.album || before.length != now.length || before.status != now.status {
+                let _ = player.metadata_changed(e).await;
+                let _ = player.can_seek_changed(e).await;
+            }
+            if before.volume != now.volume {
+                let _ = player.volume_changed(e).await;
+            }
+            if before.can_go_next != now.can_go_next {
+                let _ = player.can_go_next_changed(e).await;
+            }
+            if before.can_go_previous != now.can_go_previous {
+                let _ = player.can_go_previous_changed(e).await;
+            }
+            if jumped(&before, &now) {
+                let _ = Player::seeked(e, (now.position * US) as i64).await;
+            }
+        });
+    }
+}
+
+/// A move in position that playing doesn't explain: back at all, or forward by more than a
+/// second beyond what the time since the last report (at most a few tenths) would give.
+fn jumped(before: &Now, now: &Now) -> bool {
+    before.track == now.track && now.status != "Stopped" && (now.position < before.position - 0.5 || now.position > before.position + 1.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playing() -> Now {
+        Now { status: "Playing", track: 1, path: Some("/m/Night Drive.flac".into()), title: Some("Night Drive".into()), artist: Some("The Test Signals".into()), album: Some("Calibration".into()), length: 221.0, position: 52.0, volume: 80.0, can_go_next: true, can_go_previous: true }
+    }
+
+    #[test]
+    fn metadata_has_the_track_its_length_and_tags() {
+        let m = playing().metadata();
+        assert_eq!(m.get("mpris:length").and_then(|v| i64::try_from(v.clone()).ok()), Some(221_000_000));
+        assert_eq!(m.get("xesam:title").and_then(|v| String::try_from(v.clone()).ok()).as_deref(), Some("Night Drive"));
+        assert_eq!(m.get("xesam:url").and_then(|v| String::try_from(v.clone()).ok()).as_deref(), Some("file:///m/Night%20Drive.flac"));
+        assert!(m.contains_key("mpris:trackid") && m.contains_key("xesam:artist") && m.contains_key("xesam:album"));
+    }
+
+    #[test]
+    fn stopped_has_the_no_track_id_only() {
+        let m = Now { status: "Stopped", ..Now::default() }.metadata();
+        assert_eq!(m.len(), 1);
+    }
+
+    #[test]
+    fn a_seek_is_told_from_playing_on() {
+        let a = playing();
+        assert!(!jumped(&a, &Now { position: 52.3, ..playing() }), "playing on");
+        assert!(jumped(&a, &Now { position: 57.0, ..playing() }), "forward 5 s");
+        assert!(jumped(&a, &Now { position: 47.0, ..playing() }), "back 5 s");
+        assert!(!jumped(&a, &Now { position: 0.0, track: 2, ..playing() }), "a new track isn't a seek");
+    }
+}

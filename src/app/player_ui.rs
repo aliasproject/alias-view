@@ -580,6 +580,77 @@ impl App {
     }
 }
 
+impl App {
+    /// What's playing, for MPRIS.
+    pub fn mpris_now(&self) -> crate::mpris::Now {
+        let many = self.files.len() > 1;
+        let Some(m) = &self.media else { return crate::mpris::Now { status: "Stopped", ..Default::default() } };
+        let status = match m.phase() {
+            Phase::Playing => "Playing",
+            Phase::Failed(_) => "Stopped",
+            _ => "Paused",
+        };
+        crate::mpris::Now {
+            status,
+            track: self.track,
+            path: Some(m.path.to_string_lossy().into_owned()),
+            title: Some(m.title()),
+            artist: m.meta.artist.clone(),
+            album: m.meta.album.clone(),
+            length: m.state.duration.max(0.0),
+            position: if m.state.ended { m.state.duration } else { m.state.position },
+            volume: m.state.volume,
+            can_go_next: many,
+            can_go_previous: many,
+        }
+    }
+
+    /// A media controller (the bar, playerctl, the screensaver) asked for something.
+    pub fn mpris_request(&mut self, r: crate::mpris::Request) {
+        use crate::mpris::Request;
+        if r == Request::Quit {
+            self.quit = true;
+            return;
+        }
+        if self.media.is_none() {
+            return;
+        }
+        match r {
+            Request::PlayPause => self.toggle_media(),
+            Request::Play => {
+                if self.media.as_ref().is_some_and(|m| m.phase() != Phase::Playing) {
+                    self.toggle_media();
+                }
+            }
+            Request::Pause => {
+                if self.media.as_ref().is_some_and(|m| m.phase() == Phase::Playing) {
+                    self.toggle_media();
+                }
+            }
+            Request::Next => self.step(1, false),
+            Request::Previous => self.step(-1, false),
+            Request::SeekBy(s) => {
+                if let Some(m) = &mut self.media {
+                    m.seek_by(s);
+                }
+            }
+            Request::SeekTo(s) => {
+                if let Some(m) = &mut self.media {
+                    m.seek_to(s);
+                }
+            }
+            Request::Volume(v) => {
+                if let Some(m) = &mut self.media {
+                    m.set_volume(v);
+                }
+            }
+            Request::Quit => {}
+        }
+        self.overlay_bar();
+        self.a11y_dirty = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

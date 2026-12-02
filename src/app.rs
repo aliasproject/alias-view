@@ -110,6 +110,8 @@ pub struct App {
     toggle_fullscreen: bool,
     /// In full screen, as the compositor last said.
     fullscreen: bool,
+    /// Counts the videos and songs opened, so MPRIS sees each as a new track.
+    track: u64,
 }
 
 impl App {
@@ -163,6 +165,7 @@ impl App {
             last_click: None,
             toggle_fullscreen: false,
             fullscreen: false,
+            track: 0,
         }
     }
 
@@ -267,6 +270,7 @@ impl App {
                     Media::failed(path, kind, "this desktop can't show video from another process (it lacks linux-dmabuf)".into())
                 });
                 self.controls = Controls { focus: self.controls.focus, ..Controls::default() };
+                self.track += 1;
                 self.seek_said_at = None;
                 let opening = format!("Opening {}", self.name());
                 self.say(opening);

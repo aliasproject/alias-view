@@ -15,6 +15,7 @@ mod clip;
 mod decode;
 mod exif;
 mod loader;
+mod mpris;
 mod pixels;
 mod player;
 mod render;
@@ -243,6 +244,8 @@ fn run(o: Opening) -> i32 {
     let mut folder: Option<Receiver<Vec<PathBuf>>> = None;
     let mut folder_of = o.folder_of;
     let mut a11y: Option<a11y::A11y> = None;
+    let mut mpris: Option<mpris::Mpris> = None;
+    let mut mpris_tried = false;
     let mut first_frame = true;
     let mut configured_at: Option<Instant> = None;
     // Recolours when aliasOS's theme changes. Started after the first frame, as nothing
@@ -285,6 +288,18 @@ fn run(o: Opening) -> i32 {
         }
         if wl.state.configured {
             app.sync_media(&mut wl);
+        }
+        // MPRIS, from the first video or song on, when there's a session bus.
+        if mpris.is_none() && !mpris_tried && app.media.is_some() {
+            mpris_tried = true;
+            mpris = if a11y::session_bus_exists() { mpris::Mpris::start() } else { None };
+        }
+        if let Some(m) = &mpris {
+            let reqs: Vec<_> = m.requests.try_iter().collect();
+            for r in reqs {
+                app.mpris_request(r);
+            }
+            m.update(app.mpris_now());
         }
         if let Some(a) = &a11y {
             let reqs: Vec<_> = a.actions.try_iter().collect();

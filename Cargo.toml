@@ -31,6 +31,9 @@ rustix = { version = "1.1.6", features = ["fs", "event", "time", "pipe", "proces
 # Video and music: libmpv in a jailed helper that draws on the graphics card and hands its
 # frames over as dmabufs (ALI-2358). On the branch of alias-playback PR #3 (stacked on #2)
 # until those merge; then this moves to main.
+# MPRIS on the session bus (src/mpris.rs). Already built for accesskit_unix, with the
+# same async-io executor; blocking-api adds only the blocking wrappers.
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 alias-playback = { git = "https://github.com/aliasproject/alias-playback", branch = "ali-2358-gpu-media" }
 
 [profile.release]
