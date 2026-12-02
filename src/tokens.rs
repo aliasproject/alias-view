@@ -12,16 +12,16 @@ pub mod aliasos {
     /// Panels (Picture info, Keys), toasts, grid tiles before their thumbnail and the grid's caption bar: the background blended 8% toward the theme's text (src/theme.rs derive).
     pub const PANEL: u32 = 0x232A2E;
 
-    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Proposed (ALI-2358): also a player button's fill under the pointer, behind its icon in foreground.
+    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Also the fill of a player button under the pointer, behind its icon in foreground.
     pub const BORDER: u32 = 0x444B4F;
 
     /// Text: panel titles, values, toasts, the grid's caption, and the error and empty messages on the background. The theme's text, moved until it has 4.5:1 on panel and on base.
     pub const FOREGROUND: u32 = 0xD8DDE0;
 
-    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Proposed (ALI-2358): also the unplayed part of the seek and volume bars, the time's total, and the artist and album under a song's title.
+    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Also the unplayed part of the player's seek and volume bars, the time's total, and the artist and album under a song's title.
     pub const MUTED: u32 = 0x999EA2;
 
-    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Proposed (ALI-2358): also the played part of the player's seek and volume bars, and the focus ring around its buttons.
+    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Also the played part of the player's seek and volume bars, and the focus ring around its buttons.
     pub const ACCENT: u32 = 0x7F96A1;
 
     /// Errors. The theme's color1 (or red), held to 4.5:1 on panel. Derived but not drawn yet: error messages use foreground.
@@ -36,16 +36,16 @@ pub mod aliasos_amber {
     /// Panels (Picture info, Keys), toasts, grid tiles before their thumbnail and the grid's caption bar: the background blended 8% toward the theme's text (src/theme.rs derive).
     pub const PANEL: u32 = 0x25211C;
 
-    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Proposed (ALI-2358): also a player button's fill under the pointer, behind its icon in foreground.
+    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Also the fill of a player button under the pointer, behind its icon in foreground.
     pub const BORDER: u32 = 0x49443E;
 
     /// Text: panel titles, values, toasts, the grid's caption, and the error and empty messages on the background. The theme's text, moved until it has 4.5:1 on panel and on base.
     pub const FOREGROUND: u32 = 0xE6DFD3;
 
-    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Proposed (ALI-2358): also the unplayed part of the seek and volume bars, the time's total, and the artist and album under a song's title.
+    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Also the unplayed part of the player's seek and volume bars, the time's total, and the artist and album under a song's title.
     pub const MUTED: u32 = 0xA29D93;
 
-    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Proposed (ALI-2358): also the played part of the player's seek and volume bars, and the focus ring around its buttons.
+    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Also the played part of the player's seek and volume bars, and the focus ring around its buttons.
     pub const ACCENT: u32 = 0xE0B36A;
 
     /// Errors. The theme's color1 (or red), held to 4.5:1 on panel. Derived but not drawn yet: error messages use foreground.
@@ -60,16 +60,16 @@ pub mod aliasos_azure {
     /// Panels (Picture info, Keys), toasts, grid tiles before their thumbnail and the grid's caption bar: the background blended 8% toward the theme's text (src/theme.rs derive).
     pub const PANEL: u32 = 0x17232A;
 
-    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Proposed (ALI-2358): also a player button's fill under the pointer, behind its icon in foreground.
+    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Also the fill of a player button under the pointer, behind its icon in foreground.
     pub const BORDER: u32 = 0x3C464D;
 
     /// Text: panel titles, values, toasts, the grid's caption, and the error and empty messages on the background. The theme's text, moved until it has 4.5:1 on panel and on base.
     pub const FOREGROUND: u32 = 0xDCE2E6;
 
-    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Proposed (ALI-2358): also the unplayed part of the seek and volume bars, the time's total, and the artist and album under a song's title.
+    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Also the unplayed part of the player's seek and volume bars, the time's total, and the artist and album under a song's title.
     pub const MUTED: u32 = 0x979FA4;
 
-    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Proposed (ALI-2358): also the played part of the player's seek and volume bars, and the focus ring around its buttons.
+    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Also the played part of the player's seek and volume bars, and the focus ring around its buttons.
     pub const ACCENT: u32 = 0x5E9AC4;
 
     /// Errors. The theme's color1 (or red), held to 4.5:1 on panel. Derived but not drawn yet: error messages use foreground.
@@ -84,16 +84,16 @@ pub mod aliasos_teal {
     /// Panels (Picture info, Keys), toasts, grid tiles before their thumbnail and the grid's caption bar: the background blended 8% toward the theme's text (src/theme.rs derive).
     pub const PANEL: u32 = 0x17262A;
 
-    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Proposed (ALI-2358): also a player button's fill under the pointer, behind its icon in foreground.
+    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Also the fill of a player button under the pointer, behind its icon in foreground.
     pub const BORDER: u32 = 0x3C494D;
 
     /// Text: panel titles, values, toasts, the grid's caption, and the error and empty messages on the background. The theme's text, moved until it has 4.5:1 on panel and on base.
     pub const FOREGROUND: u32 = 0xDCE2E6;
 
-    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Proposed (ALI-2358): also the unplayed part of the seek and volume bars, the time's total, and the artist and album under a song's title.
+    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Also the unplayed part of the player's seek and volume bars, the time's total, and the artist and album under a song's title.
     pub const MUTED: u32 = 0x97A0A4;
 
-    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Proposed (ALI-2358): also the played part of the player's seek and volume bars, and the focus ring around its buttons.
+    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Also the played part of the player's seek and volume bars, and the focus ring around its buttons.
     pub const ACCENT: u32 = 0x5EC4B6;
 
     /// Errors. The theme's color1 (or red), held to 4.5:1 on panel. Derived but not drawn yet: error messages use foreground.
@@ -108,16 +108,16 @@ pub mod ayu_dark {
     /// Panels (Picture info, Keys), toasts, grid tiles before their thumbnail and the grid's caption bar: the background blended 8% toward the theme's text (src/theme.rs derive).
     pub const PANEL: u32 = 0x191C21;
 
-    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Proposed (ALI-2358): also a player button's fill under the pointer, behind its icon in foreground.
+    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Also the fill of a player button under the pointer, behind its icon in foreground.
     pub const BORDER: u32 = 0x383A3D;
 
     /// Text: panel titles, values, toasts, the grid's caption, and the error and empty messages on the background. The theme's text, moved until it has 4.5:1 on panel and on base.
     pub const FOREGROUND: u32 = 0xBFBDB6;
 
-    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Proposed (ALI-2358): also the unplayed part of the seek and volume bars, the time's total, and the artist and album under a song's title.
+    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Also the unplayed part of the player's seek and volume bars, the time's total, and the artist and album under a song's title.
     pub const MUTED: u32 = 0x858582;
 
-    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Proposed (ALI-2358): also the played part of the player's seek and volume bars, and the focus ring around its buttons.
+    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Also the played part of the player's seek and volume bars, and the focus ring around its buttons.
     pub const ACCENT: u32 = 0x53BDFA;
 
     /// Errors. The theme's color1 (or red), held to 4.5:1 on panel. Derived but not drawn yet: error messages use foreground.
@@ -132,16 +132,16 @@ pub mod last_horizon {
     /// Panels (Picture info, Keys), toasts, grid tiles before their thumbnail and the grid's caption bar: the background blended 8% toward the theme's text (src/theme.rs derive).
     pub const PANEL: u32 = 0x1F1E1F;
 
-    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Proposed (ALI-2358): also a player button's fill under the pointer, behind its icon in foreground.
+    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Also the fill of a player button under the pointer, behind its icon in foreground.
     pub const BORDER: u32 = 0x484748;
 
     /// Text: panel titles, values, toasts, the grid's caption, and the error and empty messages on the background. The theme's text, moved until it has 4.5:1 on panel and on base.
     pub const FOREGROUND: u32 = 0xFAFCFB;
 
-    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Proposed (ALI-2358): also the unplayed part of the seek and volume bars, the time's total, and the artist and album under a song's title.
+    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Also the unplayed part of the player's seek and volume bars, the time's total, and the artist and album under a song's title.
     pub const MUTED: u32 = 0xADAEAE;
 
-    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Proposed (ALI-2358): also the played part of the player's seek and volume bars, and the focus ring around its buttons.
+    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Also the played part of the player's seek and volume bars, and the focus ring around its buttons.
     pub const ACCENT: u32 = 0xB59790;
 
     /// Errors. The theme's color1 (or red), held to 4.5:1 on panel. Derived but not drawn yet: error messages use foreground.
@@ -156,16 +156,16 @@ pub mod matte_black {
     /// Panels (Picture info, Keys), toasts, grid tiles before their thumbnail and the grid's caption bar: the background blended 8% toward the theme's text (src/theme.rs derive).
     pub const PANEL: u32 = 0x202020;
 
-    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Proposed (ALI-2358): also a player button's fill under the pointer, behind its icon in foreground.
+    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Also the fill of a player button under the pointer, behind its icon in foreground.
     pub const BORDER: u32 = 0x3D3D3D;
 
     /// Text: panel titles, values, toasts, the grid's caption, and the error and empty messages on the background. The theme's text, moved until it has 4.5:1 on panel and on base.
     pub const FOREGROUND: u32 = 0xBEBEBE;
 
-    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Proposed (ALI-2358): also the unplayed part of the seek and volume bars, the time's total, and the artist and album under a song's title.
+    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Also the unplayed part of the player's seek and volume bars, the time's total, and the artist and album under a song's title.
     pub const MUTED: u32 = 0x878787;
 
-    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Proposed (ALI-2358): also the played part of the player's seek and volume bars, and the focus ring around its buttons.
+    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Also the played part of the player's seek and volume bars, and the focus ring around its buttons.
     pub const ACCENT: u32 = 0xE68E0D;
 
     /// Errors. The theme's color1 (or red), held to 4.5:1 on panel. Derived but not drawn yet: error messages use foreground.
@@ -180,16 +180,16 @@ pub mod osaka_jade {
     /// Panels (Picture info, Keys), toasts, grid tiles before their thumbnail and the grid's caption bar: the background blended 8% toward the theme's text (src/theme.rs derive).
     pub const PANEL: u32 = 0x1F2922;
 
-    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Proposed (ALI-2358): also a player button's fill under the pointer, behind its icon in foreground.
+    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Also the fill of a player button under the pointer, behind its icon in foreground.
     pub const BORDER: u32 = 0x3D4638;
 
     /// Text: panel titles, values, toasts, the grid's caption, and the error and empty messages on the background. The theme's text, moved until it has 4.5:1 on panel and on base.
     pub const FOREGROUND: u32 = 0xC1C497;
 
-    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Proposed (ALI-2358): also the unplayed part of the seek and volume bars, the time's total, and the artist and album under a song's title.
+    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Also the unplayed part of the player's seek and volume bars, the time's total, and the artist and album under a song's title.
     pub const MUTED: u32 = 0x8E9475;
 
-    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Proposed (ALI-2358): also the played part of the player's seek and volume bars, and the focus ring around its buttons.
+    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Also the played part of the player's seek and volume bars, and the focus ring around its buttons.
     pub const ACCENT: u32 = 0x509475;
 
     /// Errors. The theme's color1 (or red), held to 4.5:1 on panel. Derived but not drawn yet: error messages use foreground.
@@ -204,16 +204,16 @@ pub mod retro_82 {
     /// Panels (Picture info, Keys), toasts, grid tiles before their thumbnail and the grid's caption bar: the background blended 8% toward the theme's text (src/theme.rs derive).
     pub const PANEL: u32 = 0x182838;
 
-    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Proposed (ALI-2358): also a player button's fill under the pointer, behind its icon in foreground.
+    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Also the fill of a player button under the pointer, behind its icon in foreground.
     pub const BORDER: u32 = 0x41494E;
 
     /// Text: panel titles, values, toasts, the grid's caption, and the error and empty messages on the background. The theme's text, moved until it has 4.5:1 on panel and on base.
     pub const FOREGROUND: u32 = 0xF6DCAC;
 
-    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Proposed (ALI-2358): also the unplayed part of the seek and volume bars, the time's total, and the artist and album under a song's title.
+    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Also the unplayed part of the player's seek and volume bars, the time's total, and the artist and album under a song's title.
     pub const MUTED: u32 = 0xA89D83;
 
-    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Proposed (ALI-2358): also the played part of the player's seek and volume bars, and the focus ring around its buttons.
+    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Also the played part of the player's seek and volume bars, and the focus ring around its buttons.
     pub const ACCENT: u32 = 0xFAA968;
 
     /// Errors. The theme's color1 (or red), held to 4.5:1 on panel. Derived but not drawn yet: error messages use foreground.
@@ -228,16 +228,16 @@ pub mod light {
     /// Panels (Picture info, Keys), toasts, grid tiles before their thumbnail and the grid's caption bar: the background blended 8% toward the theme's text (src/theme.rs derive).
     pub const PANEL: u32 = 0xE8E9E9;
 
-    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Proposed (ALI-2358): also a player button's fill under the pointer, behind its icon in foreground.
+    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Also the fill of a player button under the pointer, behind its icon in foreground.
     pub const BORDER: u32 = 0xC3C4C6;
 
     /// Text: panel titles, values, toasts, the grid's caption, and the error and empty messages on the background. The theme's text, moved until it has 4.5:1 on panel and on base.
     pub const FOREGROUND: u32 = 0x1F2328;
 
-    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Proposed (ALI-2358): also the unplayed part of the seek and volume bars, the time's total, and the artist and album under a song's title.
+    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Also the unplayed part of the player's seek and volume bars, the time's total, and the artist and album under a song's title.
     pub const MUTED: u32 = 0x65686C;
 
-    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Proposed (ALI-2358): also the played part of the player's seek and volume bars, and the focus ring around its buttons.
+    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Also the played part of the player's seek and volume bars, and the focus ring around its buttons.
     pub const ACCENT: u32 = 0x2F6FEB;
 
     /// Errors. The theme's color1 (or red), held to 4.5:1 on panel. Derived but not drawn yet: error messages use foreground.
@@ -252,16 +252,16 @@ pub mod dark {
     /// Panels (Picture info, Keys), toasts, grid tiles before their thumbnail and the grid's caption bar: the background blended 8% toward the theme's text (src/theme.rs derive).
     pub const PANEL: u32 = 0x2A2C30;
 
-    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Proposed (ALI-2358): also a player button's fill under the pointer, behind its icon in foreground.
+    /// A panel's and toast's 1 px edge: the background blended 25% toward the theme's text. Decorative: panels aren't controls, so it isn't in the contrast list. Also the fill of a player button under the pointer, behind its icon in foreground.
     pub const BORDER: u32 = 0x4A4D51;
 
     /// Text: panel titles, values, toasts, the grid's caption, and the error and empty messages on the background. The theme's text, moved until it has 4.5:1 on panel and on base.
     pub const FOREGROUND: u32 = 0xD8DBE0;
 
-    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Proposed (ALI-2358): also the unplayed part of the seek and volume bars, the time's total, and the artist and album under a song's title.
+    /// Labels in a panel of rows (Name, Size; a key in the key list): foreground blended 35% toward panel, then held to 4.5:1 on panel. Also the unplayed part of the player's seek and volume bars, the time's total, and the artist and album under a song's title.
     pub const MUTED: u32 = 0x9B9EA2;
 
-    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Proposed (ALI-2358): also the played part of the player's seek and volume bars, and the focus ring around its buttons.
+    /// The grid's focus ring. The theme's accent (or color4, or blue), moved until it has 3:1 against base and panel, the two things it sits beside. Also the played part of the player's seek and volume bars, and the focus ring around its buttons.
     pub const ACCENT: u32 = 0x5B9BF5;
 
     /// Errors. The theme's color1 (or red), held to 4.5:1 on panel. Derived but not drawn yet: error messages use foreground.
@@ -300,16 +300,16 @@ pub mod spacing {
     /// Inside a grid tile, around its thumbnail on each side (src/app.rs grid_follow).
     pub const THUMB_INSET: f32 = 8.0;
 
-    /// Proposed (ALI-2358): between the buttons in the player's control bar, so each keeps its 44 px target.
+    /// Between the buttons in the player's control bar, so each keeps its 44 px target.
     pub const CONTROLS_GAP: f32 = 4.0;
 
-    /// Proposed (ALI-2358): in the music view, between the cover art and the title under it.
+    /// In the music view, between the cover art and the title under it.
     pub const COVER_GAP: f32 = 24.0;
 
-    /// Proposed (ALI-2358): either side of the time (1:23 / 4:56) in the player's control bar (src/player/bar.rs).
+    /// Either side of the time (1:23 / 4:56) in the player's control bar (src/player/bar.rs).
     pub const TIME_PAD: f32 = 12.0;
 
-    /// Proposed (ALI-2358): in the player's control bar, the extra space before the Mute and Full screen buttons, which sets the sound and window controls apart from the position (src/player/bar.rs).
+    /// In the player's control bar, the extra space before the Mute and Full screen buttons, which sets the sound and window controls apart from the position (src/player/bar.rs).
     pub const CONTROLS_GROUP_GAP: f32 = 8.0;
 }
 
@@ -345,28 +345,28 @@ pub mod size {
     /// The smallest window's height: room for the key list (src/main.rs MIN_SIZE).
     pub const MIN_WINDOW_HEIGHT: f32 = 420.0;
 
-    /// Proposed (ALI-2358): the player's control bar along the window's foot: a 44 px button with 10 px above and below. Opaque panel, so its text and icons keep their contrast over any video.
+    /// The player's control bar along the window's foot: a 44 px button with 10 px above and below. Opaque panel, so its text and icons keep their contrast over any video.
     pub const CONTROLS_HEIGHT: f32 = 64.0;
 
-    /// Proposed (ALI-2358): an icon inside a 44 px control button, drawn in foreground (border behind it under the pointer).
+    /// An icon inside a 44 px control button, drawn in foreground (border behind it under the pointer).
     pub const CONTROL_ICON: f32 = 20.0;
 
-    /// Proposed (ALI-2358): the part of the seek and volume bars still to come, in muted. Thinner than the played part, so the two differ in shape, not colour alone.
+    /// The part of the seek and volume bars still to come, in muted. Thinner than the played part, so the two differ in shape, not colour alone.
     pub const SEEK_TRACK: f32 = 2.0;
 
-    /// Proposed (ALI-2358): the part of the seek and volume bars already played or set, in accent.
+    /// The part of the seek and volume bars already played or set, in accent.
     pub const SEEK_PLAYED: f32 = 4.0;
 
-    /// Proposed (ALI-2358): the round handle on the seek and volume bars, in foreground; its 44 px target is the bar's whole height.
+    /// The round handle on the seek and volume bars, in foreground; its 44 px target is the bar's whole height.
     pub const SEEK_THUMB: f32 = 14.0;
 
-    /// Proposed (ALI-2358): the volume bar's length in the control bar.
+    /// The volume bar's length in the control bar.
     pub const VOLUME_WIDTH: f32 = 96.0;
 
-    /// Proposed (ALI-2358): the music view's cover art, square, at most; smaller in a smaller window. No cover art: a panel square with a note icon in muted.
+    /// The music view's cover art, square, at most; smaller in a smaller window. No cover art: a panel square with a note icon in muted.
     pub const COVER_ART: f32 = 320.0;
 
-    /// Proposed (ALI-2358): the note icon in the panel square a song with no cover art shows, in muted (src/player/bar.rs).
+    /// The note icon in the panel square a song with no cover art shows, in muted (src/player/bar.rs).
     pub const COVER_ICON: f32 = 96.0;
 }
 
@@ -383,16 +383,16 @@ pub mod motion {
     /// After the theme folder changes, how long the viewer waits before reading it, so a theme swap is read once it's whole (src/main.rs).
     pub const THEME_SETTLE: Duration = Duration::from_millis(15);
 
-    /// Proposed (ALI-2358): while a video plays, how long the control bar stays after the pointer last moved or a key was pressed. Paused, ended, loading, failed, music, or a keyboard focus inside the bar: it stays.
+    /// While a video plays, how long the control bar stays after the pointer last moved or a key was pressed. Paused, ended, loading, failed, music, or a keyboard focus inside the bar: it stays.
     pub const CONTROLS_HIDE: Duration = Duration::from_millis(2000);
 
-    /// Proposed (ALI-2358): how far Left and Right (or a click on the seek bar's keyboard focus) move in a video.
+    /// How far Left and Right (or a click on the seek bar's keyboard focus) move in a video.
     pub const SEEK_STEP: Duration = Duration::from_millis(5000);
 
-    /// Proposed (ALI-2358): after the last seek by key, how long the player waits before telling the screen reader the new position, so a held key is announced once, where it stops (src/app.rs).
+    /// After the last seek by key, how long the player waits before telling the screen reader the new position, so a held key is announced once, where it stops (src/app.rs).
     pub const SEEK_ANNOUNCE: Duration = Duration::from_millis(500);
 
-    /// Proposed (ALI-2358): two clicks on a video this close together are a double-click, which toggles full screen (src/app.rs).
+    /// Two clicks on a video this close together are a double-click, which toggles full screen (src/app.rs).
     pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 }
 
@@ -404,7 +404,7 @@ pub mod scale {
     /// A line of text's height, as a multiple of the font's own line height, rounded up to a whole pixel (src/ui.rs line_height).
     pub const LINE_HEIGHT: f32 = 1.3;
 
-    /// Proposed (ALI-2358): how many points of 100 Up and Down (and the volume bar's arrow keys) move the volume.
+    /// How many points of 100 Up and Down (and the volume bar's arrow keys) move the volume.
     pub const VOLUME_STEP: f32 = 5.0;
 }
 
