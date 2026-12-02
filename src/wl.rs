@@ -454,7 +454,9 @@ impl Wl {
         if slot >= VIDEO_SLOTS {
             return Err("the player sent a buffer it shouldn't have".into());
         }
-        if !formats.is_empty() && !formats.contains(&(b.fourcc, b.modifier)) {
+        // Only a format and modifier the compositor listed for each other; with no list
+        // (it couldn't be read), nothing is taken on trust.
+        if !formats.contains(&(b.fourcc, b.modifier)) {
             return Err("the desktop can't show frames in the form the player made them".into());
         }
         let len = rustix::fs::seek(&fd, rustix::fs::SeekFrom::End(0)).unwrap_or(0);
