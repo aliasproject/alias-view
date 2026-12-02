@@ -168,7 +168,8 @@ impl Media {
             Phase::Ended => {
                 self.send(Command::SeekTo(0.0));
                 self.send(Command::Play);
-                self.seeked = Some(0.0);
+                // At the start now, as a seek shows it at once.
+                (self.state.ended, self.state.position, self.seeked) = (false, 0.0, Some(0.0));
             }
             Phase::Paused => self.send(Command::Play),
             Phase::Opening if self.opening_paused => self.play(),

@@ -292,11 +292,9 @@ fn run(o: Opening) -> i32 {
             app.set_files(files);
             folder = None;
         }
-        if wl.state.configured {
-            app.sync_media(&mut wl);
-        }
         // MPRIS, from the first video or song on, when there's a session bus; joined on a
-        // thread, so a slow bus never holds up the window.
+        // thread, so a slow bus never holds up the window. Its requests go first, so a Next
+        // opens the next file on this turn.
         if !mpris_tried && app.media.is_some() {
             mpris_tried = true;
             mpris_joining = a11y::session_bus_exists().then(mpris::Mpris::spawn);
@@ -312,7 +310,14 @@ fn run(o: Opening) -> i32 {
             for r in reqs {
                 app.mpris_request(r);
             }
-            if let Some(at) = app.take_seeked() {
+        }
+        if wl.state.configured {
+            app.sync_media(&mut wl);
+        }
+        // Taken every turn, so a seek made before the bus joined isn't sent late.
+        let seeked = app.take_seeked();
+        if let Some(m) = &mpris {
+            if let Some(at) = seeked {
                 // Stored first, so a controller that reads Position on Seeked gets the new one.
                 m.set_position(at);
                 m.seeked(at);

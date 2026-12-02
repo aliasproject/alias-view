@@ -708,10 +708,11 @@ impl App {
                 }
             }
             Request::SeekTo(s) => {
-                if let Some(m) = &mut self.media {
+                // Nothing to seek while it opens, so nothing to say either.
+                if let Some(m) = self.media.as_mut().filter(|m| m.heard) {
                     m.seek_to(s);
+                    self.seek_said_at = Some(Instant::now() + motion::SEEK_ANNOUNCE);
                 }
-                self.seek_said_at = Some(Instant::now() + motion::SEEK_ANNOUNCE);
             }
             Request::Volume(v) => {
                 let Some(m) = &mut self.media else { return };

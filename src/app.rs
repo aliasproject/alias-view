@@ -295,7 +295,7 @@ impl App {
                     let mut m = Media::open(path, kind, player::gpu::open_node(wl.render_node_path().as_deref()), size, self.volume, self.muted);
                     // Paused before: paused from the start, so nothing plays before the seek.
                     if resume.is_some_and(|(_, play)| !play) {
-                        m.send(player::gpu::Command::Pause);
+                        m.pause();
                     }
                     m.resume = resume;
                     m
