@@ -266,6 +266,11 @@ impl App {
     /// it isn't, and acts on what the player has said. Called on every turn of the loop.
     pub fn sync_media(&mut self, wl: &mut Wl) {
         let want = if self.grid.is_some() { None } else { self.path().and_then(|p| Some((p.to_path_buf(), player::kind_of(p)?))) };
+        // The place kept for the file the grid closed lasts only until the grid closes:
+        // onto that file it's used just below; onto any other, it's dropped.
+        if self.grid.is_none() && self.resume.as_ref().is_some_and(|(p, ..)| self.path() != Some(p.as_path())) {
+            self.resume = None;
+        }
         match want {
             Some((path, _)) if self.media.as_ref().is_some_and(|m| m.path == path) => {}
             Some((path, kind)) => {
@@ -282,6 +287,10 @@ impl App {
                 let resume = self.resume.take().filter(|(p, ..)| *p == path).map(|(_, at, play)| (at, play));
                 self.media = Some(if wl.can_show_video() {
                     let mut m = Media::open(path, kind, player::gpu::open_node(wl.render_node_path().as_deref()), size, self.volume, self.muted);
+                    // Paused before: paused from the start, so nothing plays before the seek.
+                    if resume.is_some_and(|(_, play)| !play) {
+                        m.send(player::gpu::Command::Pause);
+                    }
                     m.resume = resume;
                     m
                 } else {

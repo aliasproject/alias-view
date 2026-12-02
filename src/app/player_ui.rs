@@ -121,6 +121,7 @@ impl App {
         {
             m.seek_to(at);
             if !play {
+                // Already asked at open; this covers a helper that took the play first.
                 m.send(crate::player::gpu::Command::Pause);
             }
         }
