@@ -52,7 +52,8 @@ keyboard.
 
 The control bar hides 2 s after the pointer last moved or a key was pressed while a video
 plays, in a window and in full screen. It stays while the video is paused or has ended,
-for music, and while the keyboard focus is in it. A video stops on its last frame with a
+for music, and while the keyboard focus is in it. The mouse pointer hides with the bar and
+comes back with it, on any pointer motion. A video stops on its last frame with a
 replay icon and never goes on by itself; a song plays on to the next song in the folder
 and stops after the last.
 

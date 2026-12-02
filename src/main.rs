@@ -304,6 +304,7 @@ fn run(o: Opening) -> i32 {
             }
         }
         app.expire(now);
+        wl.hide_cursor(app.pointer_hidden());
         if wl.can_paint() {
             app.animate(now);
         }
