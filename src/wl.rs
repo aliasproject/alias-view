@@ -5,22 +5,28 @@
 //!
 //! Buffers are memfds written with `pwrite` rather than mapped, so this file needs no
 //! unsafe code: the copy costs about a millisecond for a full window.
+//!
+//! A video or a song's cover art is a subsurface above the window, showing the playback
+//! helper's dmabufs through `linux-dmabuf` (src/player/gpu.rs): the frames never pass
+//! through this process.
 
 use std::collections::VecDeque;
 use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use rustix::time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, timerfd_create, timerfd_settime};
 use wayland_client::protocol::{
-    wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-    wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
+    wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
 use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1 as cursor_dev, wp_cursor_shape_manager_v1 as cursor_mgr};
 use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1 as frac_mgr, wp_fractional_scale_v1 as frac};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1 as dmabuf_params, zwp_linux_dmabuf_feedback_v1 as dmabuf_feedback, zwp_linux_dmabuf_v1 as dmabuf};
 use wayland_protocols::wp::pointer_gestures::zv1::client::{zwp_pointer_gesture_pinch_v1 as pinch, zwp_pointer_gestures_v1 as gestures};
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::decoration::zv1::client::{zxdg_decoration_manager_v1 as deco_mgr, zxdg_toplevel_decoration_v1 as deco};
@@ -78,7 +84,37 @@ pub enum Input {
     Resized,
     Close,
     Focus(bool),
+    /// The compositor is done with a video buffer: the helper may draw into it again.
+    VideoReleased(usize),
 }
+
+/// How many video buffers the helper keeps in turn (`gpu_helper::SLOTS`).
+pub const VIDEO_SLOTS: usize = alias_playback::gpu_helper::SLOTS;
+
+/// A video buffer's layout, as the helper describes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoBuffer {
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub stride: u32,
+    pub offset: u32,
+}
+
+/// The subsurface a video or cover art is shown in, above the window's own surface.
+struct VideoLayer {
+    surface: wl_surface::WlSurface,
+    sub: wl_subsurface::WlSubsurface,
+    viewport: Option<wp_viewport::WpViewport>,
+    buffers: [Option<(wl_buffer::WlBuffer, VideoBuffer)>; VIDEO_SLOTS],
+    /// Where it sits, in logical px, and the buffer on it.
+    place: Option<(i32, i32, i32, i32)>,
+    shown: Option<usize>,
+}
+
+/// A video buffer's slot, as its `wl_buffer`'s data.
+pub struct VideoSlot(usize);
 
 /// Makes the clipboard's data when another program asks for it, on a thread of its
 /// own: a picture is only encoded as PNG if something pastes it.
@@ -142,6 +178,14 @@ pub struct State {
     deco_manager: Option<deco_mgr::ZxdgDecorationManagerV1>,
     xout_manager: Option<xout_mgr::ZxdgOutputManagerV1>,
     gestures: Option<gestures::ZwpPointerGesturesV1>,
+    subcompositor: Option<wl_subcompositor::WlSubcompositor>,
+    dmabuf: Option<dmabuf::ZwpLinuxDmabufV1>,
+    /// The compositor's main graphics device (`dev_t`), from dmabuf feedback.
+    main_device: Option<u64>,
+    video: Option<VideoLayer>,
+    /// In full screen, as the compositor last said.
+    pub fullscreen: bool,
+    pending_fullscreen: bool,
     pub outputs: Vec<Output>,
     /// The output the window is on, once the compositor says.
     pub entered: Option<u32>,
@@ -222,6 +266,12 @@ impl Wl {
             deco_manager: None,
             xout_manager: None,
             gestures: None,
+            subcompositor: None,
+            dmabuf: None,
+            main_device: None,
+            video: None,
+            fullscreen: false,
+            pending_fullscreen: false,
             outputs: Vec::new(),
             entered: None,
             surface: None,
@@ -324,6 +374,109 @@ impl Wl {
         if let Some(t) = &self.state.toplevel {
             t.set_max_size(0, 0);
             t.set_min_size(min_w, min_h);
+        }
+    }
+
+    /// Asks for full screen, or back to a window. The compositor's configure says what it did.
+    pub fn set_fullscreen(&self, on: bool) {
+        if let Some(t) = &self.state.toplevel {
+            if on {
+                t.set_fullscreen(None);
+            } else {
+                t.unset_fullscreen();
+            }
+        }
+    }
+
+    /// Whether video can be shown: the compositor takes dmabufs and subsurfaces.
+    pub fn can_show_video(&self) -> bool {
+        self.state.dmabuf.is_some() && self.state.subcompositor.is_some()
+    }
+
+    /// The render node of the card the compositor draws with, when it said which. The
+    /// playback helper draws there, so its buffers need no copy to be shown.
+    pub fn render_node_path(&self) -> Option<PathBuf> {
+        render_node_for(self.state.main_device?)
+    }
+
+    /// Makes the video subsurface, above the window and below nothing yet, if there isn't
+    /// one. It shows nothing until a frame arrives.
+    pub fn video_begin(&mut self) {
+        let s = &mut self.state;
+        if s.video.is_some() {
+            return;
+        }
+        let (Some(compositor), Some(subs), Some(parent)) = (&s.compositor, &s.subcompositor, &s.surface) else { return };
+        let surface = compositor.create_surface(&self.qh, ());
+        let sub = subs.get_subsurface(&surface, parent, &self.qh, ());
+        // Frames arrive at the video's own pace, not the window's.
+        sub.set_desync();
+        // No input: the window beneath takes the pointer, as it does for a picture.
+        let empty = compositor.create_region(&self.qh, ());
+        surface.set_input_region(Some(&empty));
+        empty.destroy();
+        let viewport = s.viewporter.as_ref().map(|v| v.get_viewport(&surface, &self.qh, ()));
+        s.video = Some(VideoLayer { surface, sub, viewport, buffers: Default::default(), place: None, shown: None });
+    }
+
+    /// The helper described a buffer and sent its dmabuf: makes the `wl_buffer` for it.
+    pub fn video_buffer(&mut self, slot: usize, fd: OwnedFd, b: VideoBuffer) {
+        let (Some(d), Some(v)) = (&self.state.dmabuf, &mut self.state.video) else { return };
+        if slot >= VIDEO_SLOTS {
+            return;
+        }
+        let params = d.create_params(&self.qh, ());
+        params.add(fd.as_fd(), 0, b.offset, b.stride, (b.modifier >> 32) as u32, b.modifier as u32);
+        let wl = params.create_immed(b.width as i32, b.height as i32, b.fourcc, dmabuf_params::Flags::empty(), &self.qh, VideoSlot(slot));
+        params.destroy();
+        if let Some((old, _)) = v.buffers[slot].replace((wl, b)) {
+            // Still on screen: destroyed when the compositor lets it go (see the release).
+            if v.shown != Some(slot) {
+                old.destroy();
+            }
+        }
+        if v.shown == Some(slot) {
+            v.shown = None;
+        }
+    }
+
+    /// Shows the frame in `slot` at `place`: x, y, width and height in logical px. Returns
+    /// false if the slot has no buffer, so the caller gives it straight back.
+    pub fn video_frame(&mut self, slot: usize, place: (i32, i32, i32, i32)) -> bool {
+        let Some(v) = &mut self.state.video else { return false };
+        let Some((wl, b)) = v.buffers.get(slot).and_then(|b| b.as_ref()) else { return false };
+        let moved = v.place != Some(place);
+        if moved {
+            v.sub.set_position(place.0, place.1);
+            if let Some(vp) = &v.viewport {
+                vp.set_destination(place.2.max(1), place.3.max(1));
+            }
+            v.place = Some(place);
+        }
+        v.surface.attach(Some(wl), 0, 0);
+        v.surface.damage_buffer(0, 0, b.width as i32, b.height as i32);
+        v.surface.commit();
+        v.shown = Some(slot);
+        // A subsurface's position takes effect with its parent's next commit.
+        if moved && let Some(p) = &self.state.surface {
+            p.commit();
+        }
+        true
+    }
+
+    /// Ends the video: the subsurface and its buffers go.
+    pub fn video_end(&mut self) {
+        let Some(v) = self.state.video.take() else { return };
+        for (wl, _) in v.buffers.into_iter().flatten() {
+            wl.destroy();
+        }
+        if let Some(vp) = v.viewport {
+            vp.destroy();
+        }
+        v.sub.destroy();
+        v.surface.destroy();
+        if let Some(p) = &self.state.surface {
+            p.commit();
         }
     }
 
@@ -455,6 +608,16 @@ impl Wl {
     }
 }
 
+/// The render node (`/dev/dri/renderD*`) of the graphics device `dev`, which may be its
+/// primary node: both list the render node in /sys.
+fn render_node_for(dev: u64) -> Option<PathBuf> {
+    let (major, minor) = (rustix::fs::major(dev), rustix::fs::minor(dev));
+    let drm = PathBuf::from(format!("/sys/dev/char/{major}:{minor}/device/drm"));
+    let mut names: Vec<String> = std::fs::read_dir(drm).ok()?.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.starts_with("renderD")).collect();
+    names.sort();
+    names.into_iter().next().map(|n| PathBuf::from("/dev/dri").join(n))
+}
+
 fn shape_of(c: Cursor) -> cursor_dev::Shape {
     match c {
         Cursor::Default => cursor_dev::Shape::Default,
@@ -526,6 +689,10 @@ impl State {
     }
 
     fn apply_size(&mut self) {
+        if self.pending_fullscreen != self.fullscreen {
+            self.fullscreen = self.pending_fullscreen;
+            self.inputs.push_back(Input::Resized);
+        }
         if let Some((w, h)) = self.pending_size.take()
             && w > 0
             && h > 0
@@ -554,6 +721,15 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     "zxdg_decoration_manager_v1" => s.deco_manager = Some(r.bind(name, 1, qh, ())),
                     "zxdg_output_manager_v1" => s.xout_manager = Some(r.bind(name, version.min(3), qh, ())),
                     "zwp_pointer_gestures_v1" => s.gestures = Some(r.bind(name, version.min(3), qh, ())),
+                    "wl_subcompositor" => s.subcompositor = Some(r.bind(name, 1, qh, ())),
+                    "zwp_linux_dmabuf_v1" if version >= 3 => {
+                        let d: dmabuf::ZwpLinuxDmabufV1 = r.bind(name, version.min(4), qh, ());
+                        // Which card the compositor draws with: the helper draws on the same.
+                        if version >= 4 {
+                            d.get_default_feedback(qh, ());
+                        }
+                        s.dmabuf = Some(d);
+                    }
                     "wl_output" => {
                         let o: wl_output::WlOutput = r.bind(name, version.min(4), qh, name);
                         let xdg = s.xout_manager.as_ref().map(|m| m.get_xdg_output(&o, qh, name)).is_some();
@@ -593,7 +769,39 @@ ignore_events!(
     wl_data_device_manager::WlDataDeviceManager,
     xout_mgr::ZxdgOutputManagerV1,
     gestures::ZwpPointerGesturesV1,
+    wl_subcompositor::WlSubcompositor,
+    wl_subsurface::WlSubsurface,
+    wl_region::WlRegion,
+    dmabuf::ZwpLinuxDmabufV1,
+    dmabuf_params::ZwpLinuxBufferParamsV1,
 );
+
+impl Dispatch<dmabuf_feedback::ZwpLinuxDmabufFeedbackV1, ()> for State {
+    fn event(s: &mut State, _: &dmabuf_feedback::ZwpLinuxDmabufFeedbackV1, e: dmabuf_feedback::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+        // The format table's descriptor is dropped with the event: formats are the
+        // helper's choice, and every compositor takes XRGB8888.
+        if let dmabuf_feedback::Event::MainDevice { device } = e
+            && let Ok(bytes) = <[u8; 8]>::try_from(device.as_slice())
+        {
+            s.main_device = Some(u64::from_ne_bytes(bytes));
+        }
+    }
+}
+
+impl Dispatch<wl_buffer::WlBuffer, VideoSlot> for State {
+    fn event(s: &mut State, b: &wl_buffer::WlBuffer, e: wl_buffer::Event, slot: &VideoSlot, _: &Connection, _: &QueueHandle<State>) {
+        if let wl_buffer::Event::Release = e {
+            // A buffer replaced since it was attached is destroyed once let go; the helper
+            // isn't told, as it holds a new one in that slot.
+            let current = s.video.as_ref().and_then(|v| v.buffers.get(slot.0)?.as_ref()).is_some_and(|(wl, _)| wl == b);
+            if current {
+                s.inputs.push_back(Input::VideoReleased(slot.0));
+            } else {
+                b.destroy();
+            }
+        }
+    }
+}
 
 impl Dispatch<wl_output::WlOutput, u32> for State {
     fn event(s: &mut State, _: &wl_output::WlOutput, e: wl_output::Event, name: &u32, _: &Connection, _: &QueueHandle<State>) {
@@ -621,7 +829,11 @@ impl Dispatch<xout::ZxdgOutputV1, u32> for State {
 }
 
 impl Dispatch<wl_surface::WlSurface, ()> for State {
-    fn event(s: &mut State, _: &wl_surface::WlSurface, e: wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+    fn event(s: &mut State, surface: &wl_surface::WlSurface, e: wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+        // The window's own surface speaks for the window; the video's follows it.
+        if s.surface.as_ref() != Some(surface) {
+            return;
+        }
         match e {
             wl_surface::Event::PreferredBufferScale { factor } if s.viewport.is_none() => {
                 s.scale_known = true;
@@ -674,10 +886,12 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
     fn event(s: &mut State, _: &xdg_toplevel::XdgToplevel, e: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         match e {
-            xdg_toplevel::Event::Configure { width, height, .. } => {
+            xdg_toplevel::Event::Configure { width, height, states } => {
                 if width > 0 && height > 0 {
                     s.pending_size = Some((width, height));
                 }
+                let fullscreen = xdg_toplevel::State::Fullscreen as u32;
+                s.pending_fullscreen = states.as_chunks::<4>().0.iter().any(|c| u32::from_ne_bytes(*c) == fullscreen);
             }
             xdg_toplevel::Event::Close => s.inputs.push_back(Input::Close),
             _ => {}

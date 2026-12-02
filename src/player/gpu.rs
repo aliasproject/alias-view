@@ -1,0 +1,197 @@
+//! The playback helper: libmpv in a bubblewrap jail, drawing on the graphics card and
+//! handing its frames over as dmabufs (`alias_playback::gpu_helper`). Untrusted video never
+//! decodes in this process. This is the only file that knows the helper's protocol; the
+//! rest of the player sees [`Said`] and sends [`Command`]s.
+//!
+//! The helper is this program, started again inside the jail with [`HELPER_ARG`].
+
+use std::fs::File;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::path::Path;
+use std::process::Child;
+
+use alias_playback::gpu_helper::{self, Started};
+pub use alias_playback::gpu_helper::{MetaField, Said};
+use alias_playback::helper::{EXIT_BAD_START, EXIT_CANT_PLAY, EXIT_NO_MPV};
+use alias_playback::{Audio, Hwdec, Options, RenderPath, Vendor, jail};
+
+pub const HELPER_ARG: &str = "--gpu-helper";
+/// The helper's exit code when its own lock-down (Landlock, seccomp) couldn't be applied.
+const EXIT_SANDBOX: i32 = 6;
+
+/// What the player asks of the helper.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    Play,
+    Pause,
+    /// By this many seconds, back if negative.
+    SeekBy(f64),
+    /// To this many seconds from the start.
+    SeekTo(f64),
+    /// 0 to 100.
+    Volume(f64),
+    Mute(bool),
+    /// The frame's box, in physical pixels: the helper draws the largest frame with the
+    /// video's shape inside it.
+    Size(u32, u32),
+    /// The compositor is done with this buffer.
+    Release(usize),
+}
+
+impl Command {
+    fn line(self) -> String {
+        match self {
+            Command::Play => "play".into(),
+            Command::Pause => "pause".into(),
+            Command::SeekBy(s) => format!("seek {s:.3}"),
+            Command::SeekTo(s) => format!("seekat {:.3}", s.max(0.0)),
+            Command::Volume(v) => format!("volume {:.0}", v.clamp(0.0, 100.0)),
+            Command::Mute(true) => "mute".into(),
+            Command::Mute(false) => "unmute".into(),
+            Command::Size(w, h) => format!("size {} {}", w.max(1), h.max(1)),
+            Command::Release(slot) => format!("release {slot}"),
+        }
+    }
+}
+
+/// The render node at `path`, or the first there is when the compositor didn't say.
+pub fn open_node(path: Option<&Path>) -> Result<OwnedFd, String> {
+    let opened = path.and_then(|p| std::fs::OpenOptions::new().read(true).write(true).open(p).ok()).map(OwnedFd::from);
+    match opened {
+        Some(fd) => Ok(fd),
+        None => alias_playback::gpu::first_render_node().map_err(|_| "no graphics card can be opened to draw it".to_string()),
+    }
+}
+
+/// One file playing in one helper.
+pub struct Session {
+    child: Child,
+    socket: OwnedFd,
+    /// The socket has closed: the helper is gone.
+    pub gone: bool,
+}
+
+impl Session {
+    /// Starts a helper for `path` on the card at `node`, drawing into a box of `size`
+    /// physical pixels. `Err` says why, in words for the screen.
+    pub fn start(path: &Path, node: OwnedFd, size: (u32, u32)) -> Result<Session, String> {
+        let file = File::open(path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "it isn't there any more".to_string(),
+            std::io::ErrorKind::PermissionDenied => "you don't have permission to read it".to_string(),
+            _ => format!("it can't be read ({e})"),
+        })?;
+        let vendor = alias_playback::gpu::vendor(&node);
+        let exe = jail::own_exe().map_err(|_| "Alias View's own program file is gone; was it updated? Open it again".to_string())?;
+        let sound = jail::sound_socket();
+        let mut command = std::process::Command::new("bwrap");
+        command.args(jail::gpu_arguments(&exe, vendor, sound.as_deref())).arg(HELPER_ARG).arg(vendor_word(vendor)).arg(if sound.is_some() { "sound" } else { "silent" });
+        let Started { child, socket } = gpu_helper::start(command, file, node, size, false).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound { "bubblewrap (bwrap), which keeps video in a sandbox, isn't installed".to_string() } else { format!("the player didn't start ({e})") }
+        })?;
+        rustix::io::ioctl_fionbio(&socket, true).map_err(|_| "the player didn't start".to_string())?;
+        Ok(Session { child, socket, gone: false })
+    }
+
+    /// For the loop's poll.
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.socket.as_fd()
+    }
+
+    /// Every message waiting, with the descriptors that came with it. A message that isn't
+    /// sensible is dropped, with its descriptors. Sets `gone` when the helper has gone.
+    pub fn read(&mut self) -> Vec<(Said, Vec<OwnedFd>)> {
+        let mut out = Vec::new();
+        loop {
+            match gpu_helper::receive(&self.socket) {
+                Ok(Some((text, fds))) => {
+                    if let Some(said) = gpu_helper::parse_said(&text) {
+                        out.push((said, fds));
+                    }
+                }
+                Ok(None) => {
+                    self.gone = true;
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    self.gone = true;
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn send(&self, c: Command) {
+        let _ = gpu_helper::send(&self.socket, &c.line(), &[]);
+    }
+
+    /// After `gone`: why, if it wasn't a clean exit. Waits for the helper, which has
+    /// closed its socket and so is ending.
+    pub fn failure(&mut self) -> Option<String> {
+        let status = self.child.wait().ok()?;
+        match status.code() {
+            Some(0) => None,
+            Some(EXIT_NO_MPV) => Some("libmpv isn't installed".into()),
+            Some(EXIT_SANDBOX) => Some("the sandbox video plays in couldn't be set up".into()),
+            Some(EXIT_BAD_START) => Some("the player didn't start".into()),
+            Some(EXIT_CANT_PLAY) | None => Some("the player stopped".into()),
+            Some(_) => Some("the player stopped".into()),
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Closing the socket ends the helper; bubblewrap takes the jail with it.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn vendor_word(v: Vendor) -> &'static str {
+    match v {
+        Vendor::Nvidia => "nvidia",
+        Vendor::Amd => "amd",
+        Vendor::Intel => "intel",
+        Vendor::Apple => "apple",
+        Vendor::Other => "other",
+    }
+}
+
+/// The helper's `main`, inside the jail: `HELPER_ARG VENDOR sound|silent WIDTH HEIGHT`.
+/// Never returns.
+pub fn helper_main(args: &[String]) -> ! {
+    let vendor = match args.first().map(String::as_str) {
+        Some("nvidia") => Vendor::Nvidia,
+        Some("amd") => Vendor::Amd,
+        Some("intel") => Vendor::Intel,
+        Some("apple") => Vendor::Apple,
+        Some("other") => Vendor::Other,
+        _ => std::process::exit(EXIT_BAD_START),
+    };
+    let audio = match args.get(1).map(String::as_str) {
+        Some("sound") => Audio::Pulse,
+        Some("silent") => Audio::Off,
+        _ => std::process::exit(EXIT_BAD_START),
+    };
+    // A song's cover art is drawn as its picture.
+    let options = Options { render: RenderPath::Gpu, hwdec: Hwdec::For(vendor), audio, cover_art: true, start_paused: true };
+    gpu_helper::run(&args[2..], &options, EXIT_SANDBOX, jail::lock_down_gpu_helper)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_are_the_lines_the_helper_reads() {
+        assert_eq!(Command::SeekBy(-5.0).line(), "seek -5.000");
+        assert_eq!(Command::SeekTo(-1.0).line(), "seekat 0.000", "never before the start");
+        assert_eq!(Command::Volume(130.0).line(), "volume 100");
+        assert_eq!(Command::Mute(true).line(), "mute");
+        assert_eq!(Command::Size(0, 720).line(), "size 1 720");
+        assert_eq!(Command::Release(2).line(), "release 2");
+    }
+}
