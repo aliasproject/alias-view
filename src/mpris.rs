@@ -40,7 +40,7 @@ pub struct Now {
     pub status: &'static str,
     /// Changes with each file, so controllers see a new track.
     pub track: u64,
-    pub path: Option<String>,
+    pub path: Option<std::path::PathBuf>,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -77,7 +77,8 @@ impl Now {
             m.insert("xesam:album".into(), owned(Value::from(a.as_str())));
         }
         if let Some(p) = &self.path {
-            let url = format!("file://{}", percent_encode(p));
+            use std::os::unix::ffi::OsStrExt;
+            let url = format!("file://{}", percent_encode(p.as_os_str().as_bytes()));
             m.insert("xesam:url".into(), owned(Value::from(url)));
         }
         m
@@ -88,10 +89,11 @@ fn owned(v: Value<'_>) -> OwnedValue {
     v.try_to_owned().unwrap_or_else(|_| OwnedValue::from(0u8))
 }
 
-/// A path as a `file://` URL's path: everything but unreserved characters and `/` escaped.
-fn percent_encode(p: &str) -> String {
+/// A path's bytes as a `file://` URL's path: everything but unreserved characters and `/`
+/// escaped, so a name that isn't UTF-8 still names the file.
+fn percent_encode(p: &[u8]) -> String {
     let mut out = String::new();
-    for b in p.bytes() {
+    for &b in p {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
             out.push(b as char);
         } else {
@@ -202,7 +204,8 @@ impl Player {
         }
         let to = now.position + offset as f64 / US;
         if now.length > 0.0 && to > now.length {
-            self.0.ask(Request::Next);
+            // The next track, or the end when there's none.
+            self.0.ask(if now.can_go_next { Request::Next } else { Request::SeekTo(now.length) });
         } else {
             self.0.ask(Request::SeekTo(to.max(0.0)));
         }
@@ -261,8 +264,11 @@ impl Player {
     fn set_volume(&self, v: f64) {
         if v.is_finite() {
             let v = (v * 100.0).clamp(0.0, 100.0);
-            // Known at once, so the change signal sent after this setter has the new value.
-            if let Ok(mut n) = self.0.now.lock() {
+            // Known at once, so the change signal sent after this setter has the new value;
+            // with nothing playing there's nothing to set.
+            if let Ok(mut n) = self.0.now.lock()
+                && n.status != "Stopped"
+            {
                 n.volume = v;
             }
             self.0.ask(Request::Volume(v));
@@ -399,7 +405,7 @@ mod tests {
         Now {
             status: "Playing",
             track: 1,
-            path: Some("/m/Night Drive.flac".into()),
+            path: Some(std::path::PathBuf::from("/m/Night Drive.flac")),
             title: Some("Night Drive".into()),
             artist: Some("The Test Signals".into()),
             album: Some("Calibration".into()),
@@ -417,6 +423,7 @@ mod tests {
         assert_eq!(m.get("mpris:length").and_then(|v| i64::try_from(v.clone()).ok()), Some(221_000_000));
         assert_eq!(m.get("xesam:title").and_then(|v| String::try_from(v.clone()).ok()).as_deref(), Some("Night Drive"));
         assert_eq!(m.get("xesam:url").and_then(|v| String::try_from(v.clone()).ok()).as_deref(), Some("file:///m/Night%20Drive.flac"));
+        assert_eq!(percent_encode(b"/m/caf\xe9.mp3"), "/m/caf%E9.mp3", "a name that isn't UTF-8 keeps its byte");
         assert!(m.contains_key("mpris:trackid") && m.contains_key("xesam:artist") && m.contains_key("xesam:album"));
     }
 

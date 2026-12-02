@@ -313,6 +313,8 @@ fn run(o: Opening) -> i32 {
                 app.mpris_request(r);
             }
             if let Some(at) = app.take_seeked() {
+                // Stored first, so a controller that reads Position on Seeked gets the new one.
+                m.set_position(at);
                 m.seeked(at);
             }
             // Built only when something it says changed, not on every wake.

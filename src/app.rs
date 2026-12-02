@@ -51,6 +51,9 @@ pub struct Grid {
     pub scroll: i32,
 }
 
+/// The next and previous video or song, and the (place, list length, list) they're for.
+type NeighboursCache = ((usize, usize, usize), (Option<usize>, Option<usize>));
+
 pub struct App {
     pub files: Vec<PathBuf>,
     pub cur: usize,
@@ -118,6 +121,8 @@ pub struct App {
     fullscreen: bool,
     /// Counts the videos and songs opened, so MPRIS sees each as a new track.
     track: u64,
+    /// The next and previous video or song for MPRIS, by (place, list length, list).
+    neighbours_cache: std::cell::Cell<Option<NeighboursCache>>,
 }
 
 impl App {
@@ -174,6 +179,7 @@ impl App {
             resume: None,
             fullscreen: false,
             track: 0,
+            neighbours_cache: std::cell::Cell::new(None),
         }
     }
 

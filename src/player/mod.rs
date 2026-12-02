@@ -59,7 +59,7 @@ pub enum Phase {
 }
 
 /// The song's tags, as the helper said them (already cleaned).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct Meta {
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -87,6 +87,8 @@ pub struct Media {
     pub advanced: bool,
     /// Where a seek just went, for MPRIS's Seeked signal.
     seeked: Option<f64>,
+    /// Asked to pause while still opening.
+    opening_paused: bool,
     /// Where to pick up once loaded, and whether to play: set when the same file opens
     /// again after the grid closed it.
     pub resume: Option<(f64, bool)>,
@@ -114,6 +116,7 @@ impl Media {
             asked: size,
             advanced: false,
             seeked: None,
+            opening_paused: false,
             resume: None,
             released_early: [false; VIDEO_SLOTS],
             placed: None,
@@ -165,9 +168,11 @@ impl Media {
             Phase::Ended => {
                 self.send(Command::SeekTo(0.0));
                 self.send(Command::Play);
+                self.seeked = Some(0.0);
             }
             Phase::Paused => self.send(Command::Play),
-            Phase::Playing | Phase::Opening => self.send(Command::Pause),
+            Phase::Opening if self.opening_paused => self.play(),
+            Phase::Playing | Phase::Opening => self.pause(),
             Phase::Failed(_) => {}
         }
     }
@@ -177,14 +182,23 @@ impl Media {
     pub fn play(&mut self) {
         match self.phase() {
             Phase::Ended => self.toggle(),
-            Phase::Paused | Phase::Opening => self.send(Command::Play),
+            Phase::Paused | Phase::Opening => {
+                self.opening_paused = false;
+                self.send(Command::Play);
+            }
             Phase::Playing | Phase::Failed(_) => {}
         }
+    }
+
+    /// Paused while still opening: it'll stay paused once loaded.
+    pub fn opening_paused(&self) -> bool {
+        self.opening_paused && !self.heard
     }
 
     /// Pauses, opening too, so it stays paused once loaded.
     pub fn pause(&mut self) {
         if matches!(self.phase(), Phase::Playing | Phase::Opening) {
+            self.opening_paused = !self.heard;
             self.send(Command::Pause);
         }
     }
