@@ -114,6 +114,16 @@ impl App {
     /// that ended goes on to the next song in the folder, and the bar's hiding follows the
     /// new state.
     pub(super) fn after_media_news(&mut self, before: Option<Phase>) {
+        // Back from the grid: once loaded, the file picks up where it was.
+        if let Some(m) = &mut self.media
+            && m.heard
+            && let Some((at, play)) = m.resume.take()
+        {
+            m.seek_to(at);
+            if !play {
+                m.send(crate::player::gpu::Command::Pause);
+            }
+        }
         let Some(m) = &self.media else { return };
         let now = m.phase();
         let (kind, duration, position) = (m.kind, m.state.duration, m.state.position);

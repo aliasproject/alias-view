@@ -90,6 +90,10 @@ fn main() {
             for (k, v) in ui::KEYS {
                 println!("  {k:<22} {v}");
             }
+            println!("\nIn a video or song:");
+            for (k, v) in ui::PLAYER_KEYS {
+                println!("  {k:<22} {v}");
+            }
             0
         }
         Ok(Command::Version) => {

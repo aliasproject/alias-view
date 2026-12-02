@@ -320,10 +320,13 @@ mod tests {
             let mut text = Text::new(crate::text::UI_PX * scale as f32, false);
             assert!(text.add_font(&path, index));
             let colors = crate::theme::builtin(true);
-            let rows: Vec<(String, String)> = KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-            let (r, all) = draw_rows(&mut c, &mut text, &colors, scale, "Keys", &rows, Anchor::Centre);
-            assert!(r.x >= 0 && r.y >= 0 && r.right() <= w && r.bottom() <= h, "{r:?}");
-            assert!(all, "at {scale}x some keys were cut off");
+            // The pictures' list and the player's.
+            for list in [KEYS, PLAYER_KEYS] {
+                let rows: Vec<(String, String)> = list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+                let (r, all) = draw_rows(&mut c, &mut text, &colors, scale, "Keys", &rows, Anchor::Centre);
+                assert!(r.x >= 0 && r.y >= 0 && r.right() <= w && r.bottom() <= h, "{r:?}");
+                assert!(all, "at {scale}x some keys were cut off");
+            }
         }
     }
 }

@@ -147,7 +147,7 @@ pub fn paint(c: &mut Canvas, t: &mut Text, icons: &mut Icons, colors: &Colors, s
             Control::Volume => slider(c, r, if v.muted { 0.0 } else { v.volume }, colors, scale),
             _ => {
                 if v.hover == Some(control) {
-                    c.rrect(r, corner, colors.border);
+                    c.rrect(r, corner, hover_fill(colors));
                 }
                 let icon = match control {
                     Control::Previous => Icon::Previous,
@@ -169,6 +169,16 @@ pub fn paint(c: &mut Canvas, t: &mut Text, icons: &mut Icons, colors: &Colors, s
     t.draw(c, &now, l.time.x as f32, y, colors.foreground);
     let total = t.shape(v.total);
     t.draw(c, &total, l.time.x as f32 + now.width, y, colors.muted);
+}
+
+/// The fill behind a button under the pointer: `border`, unless a theme's border leaves
+/// the icon below 3:1 on it; then moved toward `panel` until it passes. A theme can come
+/// from anywhere, so this is held here, not only in the token check.
+fn hover_fill(colors: &Colors) -> u32 {
+    use crate::theme::{blend, contrast};
+    let (fg, border, panel) = (colors.foreground & 0xff_ffff, colors.border & 0xff_ffff, colors.panel & 0xff_ffff);
+    let alpha = colors.border & 0xff00_0000;
+    (0..=20).map(|i| blend(border, panel, i as f32 / 20.0)).find(|c| contrast(fg, *c) >= 3.0).map_or(colors.panel, |c| c | alpha)
 }
 
 /// The focus ring: `focus-ring` thick, `ring-gap` outside the control, rounded like it.
@@ -321,6 +331,18 @@ mod tests {
         assert_eq!(px[39 * 40 + 39], 0xff00_0009);
         assert_eq!(px[20 * 40 + 20], 0, "the middle is clear, so the art shows");
         assert_eq!(px[7 * 40 + 7], 0, "inside the curve is clear");
+    }
+
+    #[test]
+    fn hover_keeps_the_icon_at_3_to_1_in_any_theme() {
+        use crate::theme::contrast;
+        let shipped = crate::theme::builtin(true).opaque();
+        assert_eq!(hover_fill(&shipped), shipped.border, "a theme that passes keeps its border");
+        // A theme whose border is nearly its text colour.
+        let poor = Colors { dark: true, base: 0x101010, panel: 0x202020, border: 0xb8b8b8, foreground: 0xd0d0d0, muted: 0x909090, accent: 0x6080ff, danger: 0xff6060 };
+        assert!(contrast(poor.foreground, poor.border) < 3.0);
+        let fill = hover_fill(&poor);
+        assert!(contrast(poor.foreground, fill & 0xff_ffff) >= 3.0, "{fill:06x}");
     }
 
     #[test]
