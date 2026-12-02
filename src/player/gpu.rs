@@ -128,8 +128,21 @@ impl Session {
         out
     }
 
+    /// Sends a command. The socket doesn't block (for reading), so a full one is waited on
+    /// briefly rather than the command dropped: a lost `release` would leave the helper a
+    /// buffer short for good.
     pub fn send(&self, c: Command) {
-        let _ = gpu_helper::send(&self.socket, &c.line(), &[]);
+        let line = c.line();
+        for _ in 0..10 {
+            match gpu_helper::send(&self.socket, &line, &[]) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    let mut fds = [rustix::event::PollFd::new(&self.socket, rustix::event::PollFlags::OUT)];
+                    let wait = rustix::time::Timespec { tv_sec: 0, tv_nsec: 20_000_000 };
+                    let _ = rustix::event::poll(&mut fds, Some(&wait));
+                }
+                _ => return,
+            }
+        }
     }
 
     /// After `gone`: why, if it wasn't a clean exit. Waits for the helper, which has

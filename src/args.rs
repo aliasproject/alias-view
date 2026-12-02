@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::decode::is_picture_name;
 use crate::sort::natural_cmp;
 
-pub const USAGE: &str = "Usage: alias-view FILE...\n       alias-view FOLDER\n\nShows pictures. One file opens with the rest of its folder; several files are\nshown in the order given; a folder opens at its first picture.\n";
+pub const USAGE: &str = "Usage: alias-view FILE...\n       alias-view FOLDER\n\nShows pictures and plays videos and songs. One file opens with the rest of its\nfolder; several files are shown in the order given; a folder opens at its first file.\n";
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -78,7 +78,7 @@ pub fn parse(args: Vec<OsString>, cwd: &Path) -> Result<Command, String> {
         if p.is_dir() {
             let files = list_folder(&p, None);
             if files.is_empty() {
-                return Err(format!("no pictures in {}", p.display()));
+                return Err(format!("no pictures, videos or songs in {}", p.display()));
             }
             return Ok(Command::View(Opening { files, start: 0, folder_of: None }));
         }
@@ -146,8 +146,8 @@ fn file_uri_path(uri: &[u8]) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_vec(out)))
 }
 
-/// The pictures in a folder, in Gannet's natural order. Hidden files stay hidden, as in
-/// Gannet, and only picture extensions count, except `include`: it's what was asked for,
+/// The pictures, videos and songs in a folder, in Gannet's natural order. Hidden files stay
+/// hidden, as in Gannet, and only those extensions count, except `include`: it's what was asked for,
 /// and opened by its bytes, so it stays in the list whatever its name.
 pub fn list_folder(dir: &Path, include: Option<&Path>) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(dir) else { return include.map(|p| vec![p.to_path_buf()]).unwrap_or_default() };

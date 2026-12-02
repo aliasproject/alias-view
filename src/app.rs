@@ -111,6 +111,9 @@ pub struct App {
     last_click: Option<Instant>,
     /// Full screen was asked for where the Wayland connection isn't at hand.
     toggle_fullscreen: bool,
+    /// The video or song the grid closed, where it was, and whether it was playing, to
+    /// pick up from there when it opens again.
+    resume: Option<(PathBuf, f64, bool)>,
     /// In full screen, as the compositor last said.
     fullscreen: bool,
     /// Counts the videos and songs opened, so MPRIS sees each as a new track.
@@ -168,6 +171,7 @@ impl App {
             seek_said_at: None,
             last_click: None,
             toggle_fullscreen: false,
+            resume: None,
             fullscreen: false,
             track: 0,
         }
@@ -275,10 +279,13 @@ impl App {
                 }
                 let b = self.media_box(kind);
                 let size = (b.w.max(1) as u32, b.h.max(1) as u32);
+                let resume = self.resume.take().filter(|(p, ..)| *p == path).map(|(_, at, play)| (at, play));
                 self.media = Some(if wl.can_show_video() {
-                    Media::open(path, kind, player::gpu::open_node(wl.render_node_path().as_deref()), size, self.volume, self.muted)
+                    let mut m = Media::open(path, kind, player::gpu::open_node(wl.render_node_path().as_deref()), size, self.volume, self.muted);
+                    m.resume = resume;
+                    m
                 } else {
-                    Media::failed(path, kind, "this desktop can't show video from another process (it lacks linux-dmabuf)".into())
+                    Media::failed(path, kind, "this desktop can't show video from another process (it lacks linux-dmabuf or viewporter)".into())
                 });
                 self.controls = Controls { focus, ..Controls::default() };
                 self.track += 1;
@@ -338,6 +345,8 @@ impl App {
                 self.volume = old.state.volume;
                 self.muted = old.state.muted;
             }
+            // Opening the grid closes the player; back from it, the file picks up here.
+            self.resume = (self.grid.is_some() && old.heard && old.error.is_none() && !old.state.ended).then(|| (old.path.clone(), old.state.position, old.phase() == Phase::Playing));
             drop(old);
             wl.video_end();
             wl.overlay_end();

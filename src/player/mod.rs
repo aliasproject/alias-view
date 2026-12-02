@@ -87,6 +87,9 @@ pub struct Media {
     pub advanced: bool,
     /// Where a seek just went, for MPRIS's Seeked signal.
     seeked: Option<f64>,
+    /// Where to pick up once loaded, and whether to play: set when the same file opens
+    /// again after the grid closed it.
+    pub resume: Option<(f64, bool)>,
     /// Released by the compositor while still on screen: given back once replaced.
     released_early: [bool; VIDEO_SLOTS],
     /// The box the frame on screen was placed in.
@@ -111,6 +114,7 @@ impl Media {
             asked: size,
             advanced: false,
             seeked: None,
+            resume: None,
             released_early: [false; VIDEO_SLOTS],
             placed: None,
         };
