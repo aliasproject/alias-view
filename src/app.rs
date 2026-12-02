@@ -242,7 +242,7 @@ impl App {
                 self.media = Some(if wl.can_show_video() {
                     Media::open(path, kind, player::gpu::open_node(wl.render_node_path().as_deref()), size, self.volume, self.muted)
                 } else {
-                    Media::failed(path, kind, "this desktop can't show video from another process (it lacks linux-dmabuf)".into())
+                    Media::failed(path, kind, "this desktop can't show video from another process (it lacks linux-dmabuf or viewporter)".into())
                 });
                 self.all();
                 self.a11y_dirty = true;
