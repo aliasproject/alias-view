@@ -255,6 +255,8 @@ pub struct State {
     source: Option<wl_data_source::WlDataSource>,
     offer: Option<Arc<Offer>>,
     cursor_now: Cursor,
+    /// The pointer is hidden over the window (a video playing with its bar hidden).
+    cursor_hidden: bool,
 }
 
 pub struct Wl {
@@ -331,6 +333,7 @@ impl Wl {
             source: None,
             offer: None,
             cursor_now: Cursor::Default,
+            cursor_hidden: false,
         };
         // One round trip binds the globals, the second brings the outputs' modes.
         queue.roundtrip(&mut state).map_err(|e| format!("Wayland: {e}"))?;
@@ -734,8 +737,26 @@ impl Wl {
             return;
         }
         self.state.cursor_now = c;
-        if let Some(d) = &self.state.cursor_device {
-            d.set_shape(self.state.pointer_serial, shape_of(c));
+        if !self.state.cursor_hidden {
+            self.state.show_cursor();
+        }
+    }
+
+    /// Hides the pointer over the window, or shows it again with the shape it would have.
+    /// Only where the shape can be set again (cursor-shape-v1): without it, a pointer once
+    /// hidden couldn't be brought back, so it stays.
+    pub fn hide_cursor(&mut self, hide: bool) {
+        let hide = hide && self.state.cursor_device.is_some();
+        if self.state.cursor_hidden == hide {
+            return;
+        }
+        self.state.cursor_hidden = hide;
+        if hide {
+            if let Some(p) = &self.state.pointer {
+                p.set_cursor(self.state.pointer_serial, None, 0, 0);
+            }
+        } else {
+            self.state.show_cursor();
         }
     }
 
@@ -776,6 +797,13 @@ fn shape_of(c: Cursor) -> cursor_dev::Shape {
 }
 
 impl State {
+    /// Sets the pointer's shape, as of the last time it entered the window.
+    fn show_cursor(&self) {
+        if let Some(d) = &self.cursor_device {
+            d.set_shape(self.pointer_serial, shape_of(self.cursor_now));
+        }
+    }
+
     /// The first free buffer of the right size, making one if none is free.
     fn acquire_buffer(&mut self, w: i32, h: i32, qh: &QueueHandle<State>) -> Option<usize> {
         self.acquire_buffer_as(w, h, wl_shm::Format::Xrgb8888, qh)
@@ -1215,8 +1243,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         match e {
             wl_pointer::Event::Enter { serial, surface_x, surface_y, .. } => {
                 s.pointer_serial = serial;
-                if let Some(d) = &s.cursor_device {
-                    d.set_shape(serial, shape_of(s.cursor_now));
+                // Back over the window while hidden, it stays hidden until the viewer shows it.
+                match &s.pointer {
+                    Some(p) if s.cursor_hidden => p.set_cursor(serial, None, 0, 0),
+                    _ => s.show_cursor(),
                 }
                 s.inputs.push_back(Input::Move { x: surface_x, y: surface_y });
             }

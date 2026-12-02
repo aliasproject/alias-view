@@ -37,7 +37,18 @@ pub fn may_hide(kind: Kind, phase: &Phase, focus: Option<Control>, drag: Option<
     kind == Kind::Video && *phase == Phase::Playing && focus.is_none() && drag.is_none()
 }
 
+/// Whether the pointer is hidden: with the bar, once the bar hid by itself over a playing
+/// video (Mike, 2026-12-02). What brings the bar back, as any pointer motion, brings it back.
+pub fn hides_pointer(kind: Kind, phase: &Phase, shown: bool) -> bool {
+    kind == Kind::Video && *phase == Phase::Playing && !shown
+}
+
 impl App {
+    /// Whether the pointer is hidden over the window now.
+    pub fn pointer_hidden(&self) -> bool {
+        self.grid.is_none() && self.media.as_ref().is_some_and(|m| hides_pointer(m.kind, &m.phase(), self.controls.shown))
+    }
+
     /// Something happened: show the bar, and hide it `controls-hide` later if it may.
     pub(super) fn poke_controls(&mut self, now: Instant) {
         let Some(m) = &self.media else { return };
@@ -752,5 +763,64 @@ mod tests {
         assert_eq!(app.media_neighbours(), (Some(2), Some(2)));
         app.files = vec!["/m/only.mp4".into(), "/m/x.jpg".into()];
         assert_eq!(app.media_neighbours(), (None, None), "no other video or song");
+    }
+
+    /// A viewer with `name` open in the player, as the helper said it: playing, paused or
+    /// ended. No helper runs: the file can't be opened, and then is told it was.
+    fn playing(name: &str, paused: bool, ended: bool) -> App {
+        let path = std::path::PathBuf::from(format!("/nowhere/{name}"));
+        let kind = crate::player::kind_of(&path).expect("a video or song");
+        let mut a = App::new(vec![path.clone()], 0, crate::theme::builtin(true), crate::loader::Loader::new(1), 1);
+        a.resize(400, 300, 1.0);
+        let mut m = crate::player::Media::failed(path, kind, String::new());
+        (m.error, m.heard) = (None, true);
+        (m.state.paused, m.state.ended, m.state.duration) = (paused, ended, 60.0);
+        a.media = Some(m);
+        a
+    }
+
+    #[test]
+    fn the_pointer_hides_with_the_bar_while_a_video_plays_and_motion_brings_it_back() {
+        let t = Instant::now();
+        let mut a = playing("clip.mp4", false, false);
+        a.poke_controls(t);
+        assert!(!a.pointer_hidden(), "shown with the bar");
+        a.expire_controls(t + motion::CONTROLS_HIDE - std::time::Duration::from_millis(1));
+        assert!(a.controls.shown && !a.pointer_hidden(), "not before the bar hides");
+        a.expire_controls(t + motion::CONTROLS_HIDE);
+        assert!(!a.controls.shown && a.pointer_hidden(), "hidden with the bar");
+        // Motion over the window pokes the bar, as media_pointer does.
+        a.poke_controls(t + motion::CONTROLS_HIDE * 2);
+        assert!(a.controls.shown && !a.pointer_hidden(), "back on motion");
+        // A pause while hidden brings it back too.
+        a.expire_controls(t + motion::CONTROLS_HIDE * 3);
+        assert!(a.pointer_hidden());
+        a.media.as_mut().expect("open").state.paused = true;
+        assert!(!a.pointer_hidden(), "shown once paused");
+        // The grid over it shows it.
+        a.media.as_mut().expect("open").state.paused = false;
+        a.grid = Some(super::super::Grid { focus: 0, scroll: 0 });
+        assert!(!a.pointer_hidden(), "shown in the grid");
+    }
+
+    #[test]
+    fn the_pointer_never_hides_for_music_or_a_paused_or_ended_video_or_with_focus_in_the_bar() {
+        let t = Instant::now();
+        let later = t + motion::CONTROLS_HIDE * 2;
+        for (name, paused, ended) in [("song.mp3", false, false), ("clip.mp4", true, false), ("clip.mp4", false, true)] {
+            let mut a = playing(name, paused, ended);
+            a.poke_controls(t);
+            a.expire_controls(later);
+            assert!(a.controls.shown && !a.pointer_hidden(), "{name} paused {paused} ended {ended}");
+        }
+        let mut a = playing("clip.mp4", false, false);
+        a.controls.focus = Some(Control::Play);
+        a.poke_controls(t);
+        a.expire_controls(later);
+        assert!(a.controls.shown && !a.pointer_hidden(), "keyboard focus keeps the bar and the pointer");
+        assert!(!hides_pointer(Kind::Video, &Phase::Opening, false));
+        assert!(!hides_pointer(Kind::Video, &Phase::Failed("x".into()), false));
+        assert!(!hides_pointer(Kind::Music, &Phase::Playing, false));
+        assert!(hides_pointer(Kind::Video, &Phase::Playing, false));
     }
 }
