@@ -75,6 +75,10 @@ impl Session {
     /// Starts a helper for `path` on the card at `node`, drawing into a box of `size`
     /// physical pixels. `Err` says why, in words for the screen.
     pub fn start(path: &Path, node: OwnedFd, size: (u32, u32)) -> Result<Session, String> {
+        // Only a regular file: opening a FIFO would wait for a writer, with the window stuck.
+        if std::fs::metadata(path).is_ok_and(|m| !m.is_file()) {
+            return Err("it isn't a regular file".into());
+        }
         let file = File::open(path).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => "it isn't there any more".to_string(),
             std::io::ErrorKind::PermissionDenied => "you don't have permission to read it".to_string(),
@@ -130,6 +134,10 @@ impl Session {
     /// After `gone`: why, if it wasn't a clean exit. Waits for the helper, which has
     /// closed its socket and so is ending.
     pub fn failure(&mut self) -> Option<String> {
+        // Its socket can also fail with the helper still running: ended first, so this never
+        // waits on it. On one that has already exited, the kill does nothing and its own
+        // exit code is read.
+        let _ = self.child.kill();
         let status = self.child.wait().ok()?;
         match status.code() {
             Some(0) => None,
@@ -184,6 +192,18 @@ pub fn helper_main(args: &[String]) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fifo_is_refused_without_waiting_for_a_writer() {
+        let dir = std::env::temp_dir().join(format!("alias-view-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("x.mp4");
+        rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).unwrap();
+        let node = OwnedFd::from(File::open("/dev/null").unwrap());
+        let started = Session::start(&fifo, node, (64, 64));
+        assert_eq!(started.err().as_deref(), Some("it isn't a regular file"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn commands_are_the_lines_the_helper_reads() {
