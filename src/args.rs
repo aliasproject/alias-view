@@ -157,7 +157,7 @@ pub fn list_folder(dir: &Path, include: Option<&Path>) -> Vec<PathBuf> {
             let name = e.file_name();
             let s = name.to_string_lossy();
             let wanted = include.is_some_and(|p| p.file_name() == Some(name.as_os_str()));
-            wanted || (!s.starts_with('.') && is_picture_name(&s) && e.path().is_file())
+            wanted || (!s.starts_with('.') && (is_picture_name(&s) || crate::player::kind_of_name(&s).is_some()) && e.path().is_file())
         })
         .map(|e| e.file_name())
         .collect();

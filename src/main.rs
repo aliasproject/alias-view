@@ -16,6 +16,7 @@ mod decode;
 mod exif;
 mod loader;
 mod pixels;
+mod player;
 mod render;
 mod sort;
 mod text;
@@ -74,6 +75,11 @@ fn restart_with_fixed_mmap_threshold() {
 fn main() {
     restart_with_fixed_mmap_threshold();
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    // The video player's helper, inside its jail (src/player/gpu.rs).
+    if argv.first().is_some_and(|a| a == player::gpu::HELPER_ARG) {
+        let rest: Vec<String> = argv[1..].iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        player::gpu::helper_main(&rest);
+    }
     if argv.len() == 2 && argv[0] == decode::heif::HELPER_ARG {
         std::process::exit(decode::heif::helper_main(std::path::Path::new(&argv[1])));
     }
@@ -178,7 +184,11 @@ fn run(o: Opening) -> i32 {
     let (info_tx, info_rx) = channel::<Info>();
     let (box_tx, box_rx) = channel::<Want>();
     let asked: Arc<Mutex<Want>> = Arc::new(Mutex::new(Want::Fit(1920, 1080)));
-    {
+    // A video or song opens in the player once the window is up, not in the decoder.
+    let first_media = player::kind_of(&first).is_some();
+    if first_media {
+        drop(info_tx);
+    } else {
         let (done, asked, first) = (loader.sender(), asked.clone(), first.clone());
         let _ = std::thread::Builder::new().name("alias-view-open".into()).spawn(move || {
             let result = decode::decode_with(&first, threads, |info| {
@@ -209,17 +219,22 @@ fn run(o: Opening) -> i32 {
     let (screen, scale) = wl.likely_output().map(|o| o.logical_and_scale()).unwrap_or(((1920, 1080), 1.0));
     // A broken file says nothing here and closes the channel; the window still opens
     // to say what's wrong.
-    let info = info_rx.recv_timeout(Duration::from_secs(5)).ok();
-    let img = info.as_ref().map(|i| (i.width, i.height)).filter(|&(w, h)| w > 0 && h > 0).unwrap_or((1, 1));
+    let info = if first_media { None } else { info_rx.recv_timeout(Duration::from_secs(5)).ok() };
+    // A video's size is known only once the player has looked: its window starts at 16:9,
+    // as big as the screen share allows, and keeps its size, as for pictures.
+    let fallback = if first_media { (7680, 4320) } else { (1, 1) };
+    let img = info.as_ref().map(|i| (i.width, i.height)).filter(|&(w, h)| w > 0 && h > 0).unwrap_or(fallback);
     let (lw, lh) = window_for(img, screen, scale);
     let phys = ((lw as f64 * scale).round() as u32, (lh as f64 * scale).round() as u32);
     let _ = box_tx.send(Want::Fit(phys.0, phys.1));
     mark(stamp, "headers read");
 
     let mut app = App::new(o.files, o.start, colors, loader, threads);
-    let entry = app.pictures.entry(first.clone()).or_default();
-    entry.asked = true;
-    entry.info = info;
+    if !first_media {
+        let entry = app.pictures.entry(first.clone()).or_default();
+        entry.asked = true;
+        entry.info = info;
+    }
     app.title = app.window_title();
     wl.open(&app.title, APP_ID, lw, lh, scale);
     let (pw, ph) = wl.physical_size();
@@ -268,6 +283,9 @@ fn run(o: Opening) -> i32 {
             app.set_files(files);
             folder = None;
         }
+        if wl.state.configured {
+            app.sync_media(&mut wl);
+        }
         if let Some(a) = &a11y {
             let reqs: Vec<_> = a.actions.try_iter().collect();
             for r in reqs {
@@ -297,7 +315,7 @@ fn run(o: Opening) -> i32 {
         if wl.state.configured && configured_at.is_none() {
             configured_at = Some(now);
         }
-        let waiting_for_first = first_frame && app.current().is_some_and(|p| p.screen.is_none() && p.error.is_none()) && configured_at.is_some_and(|t| now < t + FIRST_FRAME_WAIT);
+        let waiting_for_first = first_frame && !first_media && app.current().is_some_and(|p| p.screen.is_none() && p.error.is_none()) && configured_at.is_some_and(|t| now < t + FIRST_FRAME_WAIT);
         if wl.state.configured && !waiting_for_first && (wl.must_paint() || (wl.can_paint() && !app.damage.is_empty())) {
             if wl.must_paint() || first_frame {
                 app.damage = canvas::Rect::new(0, 0, app.win.0 as i32, app.win.1 as i32);
@@ -384,6 +402,10 @@ fn run(o: Opening) -> i32 {
             fds.push(PollFd::from_borrowed_fd(w.as_fd(), PollFlags::IN));
             fds.len() - 1
         });
+        // The player's messages: read on the next turn, by sync_media.
+        if let Some(f) = app.media.as_ref().and_then(|m| m.session_fd()) {
+            fds.push(PollFd::from_borrowed_fd(f, PollFlags::IN));
+        }
         let _ = poll(&mut fds, timeout.as_ref());
         let ready = |i: usize| fds[i].revents().intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP);
         let wl_ready = ready(0);

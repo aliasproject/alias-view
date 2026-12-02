@@ -15,6 +15,7 @@ use crate::decode::anim::{Next, Player};
 use crate::decode::{Info, Want};
 use crate::loader::{Done, Job, Kind, Loader};
 use crate::pixels::Pixels;
+use crate::player::{self, Media, Phase};
 use crate::render::{self, Level};
 use crate::text::{self, Text};
 use crate::theme::Colors;
@@ -86,6 +87,11 @@ pub struct App {
     pub title: String,
     pub focused: bool,
     pub cache_home: PathBuf,
+    /// The video or song open now, if the current file is one.
+    pub media: Option<Media>,
+    /// Carried from one video or song to the next.
+    pub volume: f64,
+    pub muted: bool,
 }
 
 impl App {
@@ -127,6 +133,9 @@ impl App {
             title: String::new(),
             focused: false,
             cache_home,
+            media: None,
+            volume: 100.0,
+            muted: false,
         }
     }
 
@@ -198,12 +207,101 @@ impl App {
             self.ask_current();
             self.grid_follow();
         }
+        let size = self.media.as_ref().map(|m| self.media_box(m.kind));
+        if let (Some(m), Some(b)) = (&mut self.media, size) {
+            m.resize((b.w.max(1) as u32, b.h.max(1) as u32));
+        }
+    }
+
+    /// Where a video's frames or a song's cover art go, in physical px.
+    fn media_box(&self, kind: player::Kind) -> Rect {
+        let (w, h) = (self.win.0 as i32, self.win.1 as i32);
+        match kind {
+            player::Kind::Video => Rect::new(0, 0, w, h),
+            player::Kind::Music => {
+                let side = ui::px(crate::tokens::size::COVER_ART as f64, self.scale).min(w.min(h) / 2).max(1);
+                Rect::new((w - side) / 2, (h - side) / 2, side, side)
+            }
+        }
+    }
+
+    /// Opens the current file in the player if it's a video or song, closes the player if
+    /// it isn't, and acts on what the player has said. Called on every turn of the loop.
+    pub fn sync_media(&mut self, wl: &mut Wl) {
+        let want = if self.grid.is_some() { None } else { self.path().and_then(|p| Some((p.to_path_buf(), player::kind_of(p)?))) };
+        match want {
+            Some((path, _)) if self.media.as_ref().is_some_and(|m| m.path == path) => {}
+            Some((path, kind)) => {
+                self.close_media(wl);
+                // Full screen carries from one video to the next; a song has no full screen.
+                if kind != player::Kind::Video && wl.state.fullscreen {
+                    wl.set_fullscreen(false);
+                }
+                let b = self.media_box(kind);
+                let size = (b.w.max(1) as u32, b.h.max(1) as u32);
+                self.media = Some(if wl.can_show_video() {
+                    Media::open(path, kind, player::gpu::open_node(wl.render_node_path().as_deref()), size, self.volume, self.muted)
+                } else {
+                    Media::failed(path, kind, "this desktop can't show video from another process (it lacks linux-dmabuf or viewporter)".into())
+                });
+                self.all();
+                self.a11y_dirty = true;
+            }
+            None => {
+                if self.media.is_some() {
+                    self.close_media(wl);
+                    if wl.state.fullscreen {
+                        wl.set_fullscreen(false);
+                    }
+                    self.all();
+                    self.a11y_dirty = true;
+                }
+            }
+        }
+        let Some(kind) = self.media.as_ref().map(|m| m.kind) else { return };
+        let b = self.media_box(kind);
+        let scale = self.scale;
+        if let Some(m) = &mut self.media {
+            m.replace(wl, b, scale);
+        }
+        if let Some(m) = &mut self.media
+            && m.pump(wl, b, scale)
+        {
+            self.all();
+            self.a11y_dirty = true;
+        }
+    }
+
+    fn close_media(&mut self, wl: &mut Wl) {
+        if let Some(old) = self.media.take() {
+            if old.heard {
+                self.volume = old.state.volume;
+                self.muted = old.state.muted;
+            }
+            drop(old);
+            wl.video_end();
+        }
+    }
+
+    /// The line drawn in the middle of the window for a video or song that isn't showing
+    /// a picture yet, or can't.
+    fn media_message(&self) -> Option<String> {
+        let m = self.media.as_ref()?;
+        match m.phase() {
+            Phase::Opening => Some(format!("Opening {}", self.name())),
+            Phase::Failed(why) => Some(format!("Can't play {}: {why}", self.name())),
+            _ => None,
+        }
     }
 
     /// Asks for whatever the current picture still needs: its screen copy, a bigger one
     /// for zoom, and then its neighbours.
     pub fn ask_current(&mut self) {
         let Some(path) = self.path().map(|p| p.to_path_buf()) else { return };
+        // Videos and songs play in the player, not the picture decoder.
+        if player::kind_of(&path).is_some() {
+            return;
+        }
         let bx = self.win;
         let entry = self.pictures.entry(path.clone()).or_default();
         let stale = entry.screen.as_ref().is_some_and(|s| {
@@ -242,7 +340,7 @@ impl App {
         }
         let bx = self.win;
         for i in self.neighbours() {
-            let Some(path) = self.files.get(i).cloned() else { continue };
+            let Some(path) = self.files.get(i).cloned().filter(|p| player::kind_of(p).is_none()) else { continue };
             let e = self.pictures.entry(path.clone()).or_default();
             if e.screen.is_none() && e.error.is_none() && !e.asked {
                 e.asked = true;
@@ -576,6 +674,11 @@ impl App {
                 self.drag = None;
             }
             Input::Close => self.quit = true,
+            Input::VideoReleased(slot) => {
+                if let Some(m) = &mut self.media {
+                    m.released(slot);
+                }
+            }
             _ => {}
         }
     }
@@ -627,6 +730,33 @@ impl App {
         }
         if self.grid.is_some() && self.grid_key(sym) {
             return;
+        }
+        if self.grid.is_none()
+            && let Some(m) = &mut self.media
+        {
+            match sym {
+                k::KEY_space => {
+                    m.toggle();
+                    return;
+                }
+                // In a video or song, Left and Right seek; n, p, Page Up and Page Down still
+                // change file (Mike, 2026-12-02).
+                // Seeking needs a file that's playing; otherwise they change file, as for pictures.
+                k::KEY_Left | k::KEY_KP_Left | k::KEY_Right | k::KEY_KP_Right if m.heard && m.error.is_none() => {
+                    let step = crate::tokens::motion::SEEK_STEP.as_secs_f64();
+                    m.send(player::gpu::Command::SeekBy(if matches!(sym, k::KEY_Left | k::KEY_KP_Left) { -step } else { step }));
+                    return;
+                }
+                k::KEY_f if m.kind == player::Kind::Video => {
+                    wl.set_fullscreen(!wl.state.fullscreen);
+                    return;
+                }
+                k::KEY_Escape if wl.state.fullscreen && !(self.show_help || self.show_info) => {
+                    wl.set_fullscreen(false);
+                    return;
+                }
+                _ => {}
+            }
         }
         let img = self.img();
         let zoomed = img.is_some_and(|img| self.view.zoomed(img, self.win));
@@ -823,6 +953,10 @@ impl App {
                 }
                 continue;
             }
+            // A video or song has no thumbnail yet: its tile stays empty.
+            if player::kind_of(path).is_some() {
+                continue;
+            }
             jobs.push(Job { path: path.clone(), kind: Kind::Thumb, want: Want::Fit(inner, inner) });
         }
         self.thumbs_asked = jobs.iter().map(|j| j.path.clone()).collect();
@@ -954,13 +1088,17 @@ impl App {
         if damage.is_empty() || self.frame.len() < (w * h) as usize {
             return Rect::default();
         }
-        let wants_text = self.show_info || self.show_help || self.toast.is_some() || self.grid.is_some() || self.current().is_some_and(|p| p.error.is_some()) || self.files.is_empty();
+        let media_message = if self.grid.is_none() { self.media_message() } else { None };
+        let wants_text =
+            self.show_info || self.show_help || self.toast.is_some() || self.grid.is_some() || self.current().is_some_and(|p| p.error.is_some()) || self.files.is_empty() || media_message.is_some();
         if wants_text {
             self.ensure_text();
         }
         let mut damage = damage;
         if self.grid.is_some() {
             self.paint_grid(damage);
+        } else if self.media.is_some() {
+            self.paint_media(damage, media_message.as_deref());
         } else {
             damage = self.paint_picture(damage);
         }
@@ -1032,6 +1170,20 @@ impl App {
         }
         self.drawn = Some((at, key));
         damage
+    }
+
+    /// The window under a video or song: the background, and the line saying it's opening
+    /// or why it can't play. The frames are in the subsurface above.
+    fn paint_media(&mut self, damage: Rect, message: Option<&str>) {
+        let (w, h) = (self.win.0 as i32, self.win.1 as i32);
+        let mut c = Canvas::new(&mut self.frame, w, h);
+        c.set_clip(damage);
+        c.fill(damage, self.colors.base);
+        self.drawn = None;
+        let (Some(msg), Some(t)) = (message, self.text.as_mut()) else { return };
+        let tw = t.measure(msg);
+        let x = ((w as f32 - tw) / 2.0).max(ui::px(ui::MARGIN, self.scale) as f32);
+        t.draw_fitted(&mut c, msg, x, h / 2, (w - ui::px(ui::MARGIN, self.scale) * 2) as f32, self.colors.foreground);
     }
 
     fn paint_grid(&mut self, damage: Rect) {
@@ -1109,6 +1261,17 @@ impl App {
         let title = self.window_title();
         let picture = match self.current() {
             _ if self.files.is_empty() => "No pictures left".to_string(),
+            _ if self.media.is_some() => {
+                let state = match self.media.as_ref().map(Media::phase) {
+                    Some(Phase::Opening) => "opening".to_string(),
+                    Some(Phase::Playing) => "playing".to_string(),
+                    Some(Phase::Paused) => "paused".to_string(),
+                    Some(Phase::Ended) => "ended".to_string(),
+                    Some(Phase::Failed(why)) => format!("can't be played: {why}"),
+                    None => String::new(),
+                };
+                format!("{}, {} of {}, {state}", self.name(), self.cur + 1, self.files.len())
+            }
             Some(p) if p.error.is_some() => format!("{}, {} of {}, can't be shown: {}", self.name(), self.cur + 1, self.files.len(), p.error.as_deref().unwrap_or("")),
             Some(p) if p.screen.is_none() => format!("{}, {} of {}, loading", self.name(), self.cur + 1, self.files.len()),
             _ => format!("{}, {} of {}", self.name(), self.cur + 1, self.files.len()),
