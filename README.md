@@ -53,7 +53,9 @@ keyboard.
 The control bar hides 2 s after the pointer last moved or a key was pressed while a video
 plays, in a window and in full screen. It stays while the video is paused or has ended,
 for music, and while the keyboard focus is in it. The mouse pointer hides with the bar and
-comes back with it, on any pointer motion. A video stops on its last frame with a
+comes back with it: on any pointer motion, and on a key, a click or a pause. It hides only
+where the desktop offers cursor-shape-v1, without which its shape couldn't be set again.
+A video stops on its last frame with a
 replay icon and never goes on by itself; a song plays on to the next song in the folder
 and stops after the last.
 
