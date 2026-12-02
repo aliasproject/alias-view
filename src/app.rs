@@ -24,6 +24,9 @@ use crate::ui::{self, Anchor, GridLayout};
 use crate::view::{self, View};
 use crate::wl::{Cursor, Input, Mods, Offer, Producer, Wl};
 
+mod player_ui;
+use player_ui::Controls;
+
 const BTN_LEFT: u32 = 0x110;
 const TOAST_FOR: Duration = crate::tokens::motion::TOAST;
 
@@ -92,6 +95,21 @@ pub struct App {
     /// Carried from one video or song to the next.
     pub volume: f64,
     pub muted: bool,
+    /// The player's control bar.
+    controls: Controls,
+    icons: crate::player::icons::Icons,
+    /// The player's overlay, premultiplied ARGB at the window's size, and what changed.
+    pub overlay: Vec<u32>,
+    overlay_damage: Rect,
+    /// What the screen reader was last told.
+    announcement: Option<String>,
+    /// When to say the position after seeking by key.
+    seek_said_at: Option<Instant>,
+    last_click: Option<Instant>,
+    /// Full screen was asked for where the Wayland connection isn't at hand.
+    toggle_fullscreen: bool,
+    /// In full screen, as the compositor last said.
+    fullscreen: bool,
 }
 
 impl App {
@@ -136,6 +154,15 @@ impl App {
             media: None,
             volume: 100.0,
             muted: false,
+            controls: Controls::default(),
+            icons: Default::default(),
+            overlay: Vec::new(),
+            overlay_damage: Rect::default(),
+            announcement: None,
+            seek_said_at: None,
+            last_click: None,
+            toggle_fullscreen: false,
+            fullscreen: false,
         }
     }
 
@@ -207,21 +234,20 @@ impl App {
             self.ask_current();
             self.grid_follow();
         }
-        let size = self.media.as_ref().map(|m| self.media_box(m.kind));
+        if changed {
+            self.overlay_all();
+        }
+        let size = self.media.as_ref().map(|m| m.kind).map(|k| self.media_box(k));
         if let (Some(m), Some(b)) = (&mut self.media, size) {
             m.resize((b.w.max(1) as u32, b.h.max(1) as u32));
         }
     }
 
     /// Where a video's frames or a song's cover art go, in physical px.
-    fn media_box(&self, kind: player::Kind) -> Rect {
-        let (w, h) = (self.win.0 as i32, self.win.1 as i32);
+    fn media_box(&mut self, kind: player::Kind) -> Rect {
         match kind {
-            player::Kind::Video => Rect::new(0, 0, w, h),
-            player::Kind::Music => {
-                let side = ui::px(crate::tokens::size::COVER_ART as f64, self.scale).min(w.min(h) / 2).max(1);
-                Rect::new((w - side) / 2, (h - side) / 2, side, side)
-            }
+            player::Kind::Video => Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32),
+            player::Kind::Music => self.music_layout().cover,
         }
     }
 
@@ -240,6 +266,12 @@ impl App {
                 } else {
                     Media::failed(path, kind, "this desktop can't show video from another process (it lacks linux-dmabuf)".into())
                 });
+                self.controls = Controls { focus: self.controls.focus, ..Controls::default() };
+                self.seek_said_at = None;
+                let opening = format!("Opening {}", self.name());
+                self.say(opening);
+                self.poke_controls(Instant::now());
+                self.after_media_news(None);
                 self.all();
                 self.a11y_dirty = true;
             }
@@ -251,14 +283,28 @@ impl App {
                 }
             }
         }
+        if std::mem::take(&mut self.toggle_fullscreen) {
+            wl.set_fullscreen(!wl.state.fullscreen);
+        }
+        if wl.state.fullscreen != self.fullscreen {
+            self.fullscreen = wl.state.fullscreen;
+            self.overlay_all();
+            self.a11y_dirty = true;
+        }
         let Some(kind) = self.media.as_ref().map(|m| m.kind) else { return };
         let b = self.media_box(kind);
         let scale = self.scale;
-        if let Some(m) = &mut self.media
-            && m.pump(wl, b, scale)
-        {
-            self.all();
+        let Some(m) = &mut self.media else { return };
+        let before = (m.phase(), m.has_picture, m.meta.clone());
+        if m.pump(wl, b, scale) {
+            let after = (m.phase(), m.has_picture, m.meta.clone());
+            // The window under the video changes only with these; the bar with any news.
+            if after != before {
+                self.all();
+            }
+            self.overlay_all();
             self.a11y_dirty = true;
+            self.after_media_news(Some(before.0));
         }
     }
 
@@ -270,6 +316,9 @@ impl App {
             }
             drop(old);
             wl.video_end();
+            wl.overlay_end();
+            self.controls = Controls::default();
+            self.seek_said_at = None;
             if wl.state.fullscreen {
                 wl.set_fullscreen(false);
             }
@@ -542,9 +591,11 @@ impl App {
         // and an overlay that's gone mustn't be moved along by a pan.
         self.damage = Rect::new(0, 0, self.win.0 as i32, self.win.1 as i32);
         self.drawn = None;
+        self.overlay_all();
     }
 
     pub fn expire(&mut self, now: Instant) {
+        self.expire_controls(now);
         if self.toast.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.toast = None;
             self.redraw_overlays();
@@ -556,7 +607,7 @@ impl App {
     /// hasn't shown the last frame, as when the window is hidden: an animation waits for
     /// that instead of decoding frames nobody sees.
     pub fn next_deadline(&self, shown: bool) -> Option<Instant> {
-        [self.toast.as_ref().map(|(_, t)| *t), self.anim_due.filter(|_| self.playing && shown && !self.anim_waiting)].into_iter().flatten().min()
+        [self.toast.as_ref().map(|(_, t)| *t), self.anim_due.filter(|_| self.playing && shown && !self.anim_waiting), self.controls_deadline()].into_iter().flatten().min()
     }
 
     fn ensure_text(&mut self) -> Option<&mut Text> {
@@ -610,6 +661,14 @@ impl App {
     // Input.
 
     pub fn input(&mut self, wl: &mut Wl, ev: Input) {
+        if self.media.is_some() && self.grid.is_none() {
+            if let Input::Move { x, y } = ev {
+                self.pointer = (x * self.scale, y * self.scale);
+            }
+            if self.media_pointer(wl, &ev) {
+                return;
+            }
+        }
         match ev {
             Input::Key { keysym, utf8, mods, repeat } => self.key(wl, keysym, &utf8, mods, repeat),
             Input::Move { x, y } => {
@@ -724,31 +783,8 @@ impl App {
         if self.grid.is_some() && self.grid_key(sym) {
             return;
         }
-        if self.grid.is_none()
-            && let Some(m) = &mut self.media
-        {
-            match sym {
-                k::KEY_space => {
-                    m.toggle();
-                    return;
-                }
-                // In a video or song, Left and Right seek; n, p, Page Up and Page Down still
-                // change file (Mike, 2026-12-02).
-                k::KEY_Left | k::KEY_KP_Left | k::KEY_Right | k::KEY_KP_Right => {
-                    let step = crate::tokens::motion::SEEK_STEP.as_secs_f64();
-                    m.send(player::gpu::Command::SeekBy(if matches!(sym, k::KEY_Left | k::KEY_KP_Left) { -step } else { step }));
-                    return;
-                }
-                k::KEY_f if m.kind == player::Kind::Video => {
-                    wl.set_fullscreen(!wl.state.fullscreen);
-                    return;
-                }
-                k::KEY_Escape if wl.state.fullscreen && !(self.show_help || self.show_info) => {
-                    wl.set_fullscreen(false);
-                    return;
-                }
-                _ => {}
-            }
+        if self.media_key(wl, sym, mods.shift) {
+            return;
         }
         let img = self.img();
         let zoomed = img.is_some_and(|img| self.view.zoomed(img, self.win));
@@ -811,11 +847,14 @@ impl App {
         if n == 0 {
             return;
         }
+        // "picture" while the list is all pictures, as before; "file" once it has videos or songs.
+        let any_media = self.files.iter().any(|f| player::kind_of(f).is_some());
+        let word = |picture: &'static str, file: &'static str| if any_media { file } else { picture };
         if n == 1 {
             if repeat {
-                self.toast_held("This is the only picture");
+                self.toast_held(word("This is the only picture", "This is the only file"));
             } else {
-                self.toast("This is the only picture");
+                self.toast(word("This is the only picture", "This is the only file"));
             }
             return;
         }
@@ -823,9 +862,9 @@ impl App {
         if (0..n as isize).contains(&next) {
             self.go(next as usize);
         } else if repeat {
-            self.toast_held(if next < 0 { "This is the first picture" } else { "This is the last picture" });
+            self.toast_held(if next < 0 { word("This is the first picture", "This is the first file") } else { word("This is the last picture", "This is the last file") });
         } else {
-            let (to, msg) = if next < 0 { (n - 1, "Back to the last picture") } else { (0, "Back to the first picture") };
+            let (to, msg) = if next < 0 { (n - 1, word("Back to the last picture", "Back to the last file")) } else { (0, word("Back to the first picture", "Back to the first file")) };
             self.go(to);
             self.toast(msg);
         }
@@ -1090,7 +1129,11 @@ impl App {
         if self.grid.is_some() {
             self.paint_grid(damage);
         } else if self.media.is_some() {
+            // The bar, toasts and the key list go on the overlay above the video.
             self.paint_media(damage, media_message.as_deref());
+            self.paint_music(damage);
+            self.find_fallbacks();
+            return damage;
         } else {
             damage = self.paint_picture(damage);
         }
@@ -1249,21 +1292,11 @@ impl App {
 
     // Accessibility.
 
-    pub fn snapshot_tree(&self) -> accesskit::TreeUpdate {
+    pub fn snapshot_tree(&mut self) -> accesskit::TreeUpdate {
         let title = self.window_title();
         let picture = match self.current() {
             _ if self.files.is_empty() => "No pictures left".to_string(),
-            _ if self.media.is_some() => {
-                let state = match self.media.as_ref().map(Media::phase) {
-                    Some(Phase::Opening) => "opening".to_string(),
-                    Some(Phase::Playing) => "playing".to_string(),
-                    Some(Phase::Paused) => "paused".to_string(),
-                    Some(Phase::Ended) => "ended".to_string(),
-                    Some(Phase::Failed(why)) => format!("can't be played: {why}"),
-                    None => String::new(),
-                };
-                format!("{}, {} of {}, {state}", self.name(), self.cur + 1, self.files.len())
-            }
+            _ if self.media.is_some() => self.media_label().unwrap_or_default(),
             Some(p) if p.error.is_some() => format!("{}, {} of {}, can't be shown: {}", self.name(), self.cur + 1, self.files.len(), p.error.as_deref().unwrap_or("")),
             Some(p) if p.screen.is_none() => format!("{}, {} of {}, loading", self.name(), self.cur + 1, self.files.len()),
             _ => format!("{}, {} of {}", self.name(), self.cur + 1, self.files.len()),
@@ -1276,19 +1309,28 @@ impl App {
             }
             None => accesskit::Rect::new(0.0, 0.0, self.win.0 as f64 / s, self.win.1 as f64 / s),
         };
+        let player = if self.grid.is_none() { self.player_snap() } else { None };
+        let video = self.media.as_ref().is_some_and(|m| m.kind == player::Kind::Video);
+        let keys = if self.media.is_some() { ui::PLAYER_KEYS } else { ui::KEYS };
         let snap = Snapshot {
             title: &title,
             picture,
             bounds,
             info: self.show_info.then(|| self.info_rows()),
-            help: self.show_help.then(|| ui::KEYS.to_vec()),
+            help: self.show_help.then(|| keys.to_vec()),
             grid: self.grid.as_ref().map(|g| (self.files.iter().map(|p| Self::name_of(p)).collect(), g.focus)),
-            status: self.toast.as_ref().map(|(m, _)| m.as_str()),
+            // A toast is on screen and said; otherwise the player's last announcement.
+            status: self.toast.as_ref().map(|(m, _)| m.as_str()).or(self.announcement.as_deref()),
+            player,
+            video,
         };
         a11y::tree(&snap)
     }
 
     pub fn a11y_action(&mut self, req: accesskit::ActionRequest) {
+        if self.player_action(&req) {
+            return;
+        }
         let Some(i) = a11y::tile_index(req.target_node) else { return };
         if i >= self.files.len() {
             return;

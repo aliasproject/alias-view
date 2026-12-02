@@ -300,11 +300,17 @@ pub mod spacing {
     /// Inside a grid tile, around its thumbnail on each side (src/app.rs grid_follow).
     pub const THUMB_INSET: f32 = 8.0;
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: between the buttons in the player's control bar, so each keeps its 44 px target.
+    /// Proposed (ALI-2358): between the buttons in the player's control bar, so each keeps its 44 px target.
     pub const CONTROLS_GAP: f32 = 4.0;
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: in the music view, between the cover art and the title under it.
+    /// Proposed (ALI-2358): in the music view, between the cover art and the title under it.
     pub const COVER_GAP: f32 = 24.0;
+
+    /// Proposed (ALI-2358): either side of the time (1:23 / 4:56) in the player's control bar (src/player/bar.rs).
+    pub const TIME_PAD: f32 = 12.0;
+
+    /// Proposed (ALI-2358): in the player's control bar, the extra space before the Mute and Full screen buttons, which sets the sound and window controls apart from the position (src/player/bar.rs).
+    pub const CONTROLS_GROUP_GAP: f32 = 8.0;
 }
 
 /// Corner radii, in px.
@@ -339,26 +345,29 @@ pub mod size {
     /// The smallest window's height: room for the key list (src/main.rs MIN_SIZE).
     pub const MIN_WINDOW_HEIGHT: f32 = 420.0;
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: the player's control bar along the window's foot: a 44 px button with 10 px above and below. Opaque panel, so its text and icons keep their contrast over any video.
+    /// Proposed (ALI-2358): the player's control bar along the window's foot: a 44 px button with 10 px above and below. Opaque panel, so its text and icons keep their contrast over any video.
     pub const CONTROLS_HEIGHT: f32 = 64.0;
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: an icon inside a 44 px control button, drawn in foreground (border behind it under the pointer).
+    /// Proposed (ALI-2358): an icon inside a 44 px control button, drawn in foreground (border behind it under the pointer).
     pub const CONTROL_ICON: f32 = 20.0;
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: the part of the seek and volume bars still to come, in muted. Thinner than the played part, so the two differ in shape, not colour alone.
+    /// Proposed (ALI-2358): the part of the seek and volume bars still to come, in muted. Thinner than the played part, so the two differ in shape, not colour alone.
     pub const SEEK_TRACK: f32 = 2.0;
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: the part of the seek and volume bars already played or set, in accent.
+    /// Proposed (ALI-2358): the part of the seek and volume bars already played or set, in accent.
     pub const SEEK_PLAYED: f32 = 4.0;
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: the round handle on the seek and volume bars, in foreground; its 44 px target is the bar's whole height.
+    /// Proposed (ALI-2358): the round handle on the seek and volume bars, in foreground; its 44 px target is the bar's whole height.
     pub const SEEK_THUMB: f32 = 14.0;
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: the volume bar's length in the control bar.
+    /// Proposed (ALI-2358): the volume bar's length in the control bar.
     pub const VOLUME_WIDTH: f32 = 96.0;
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: the music view's cover art, square, at most; smaller in a smaller window. No cover art: a panel square with a note icon in muted.
+    /// Proposed (ALI-2358): the music view's cover art, square, at most; smaller in a smaller window. No cover art: a panel square with a note icon in muted.
     pub const COVER_ART: f32 = 320.0;
+
+    /// Proposed (ALI-2358): the note icon in the panel square a song with no cover art shows, in muted (src/player/bar.rs).
+    pub const COVER_ICON: f32 = 96.0;
 }
 
 /// Durations, and easings as cubic Béziers `[x1, y1, x2, y2]`.
@@ -374,11 +383,17 @@ pub mod motion {
     /// After the theme folder changes, how long the viewer waits before reading it, so a theme swap is read once it's whole (src/main.rs).
     pub const THEME_SETTLE: Duration = Duration::from_millis(15);
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: while a video plays, how long the control bar stays after the pointer last moved or a key was pressed. Paused, ended, loading, failed, music, or a keyboard focus inside the bar: it stays.
+    /// Proposed (ALI-2358): while a video plays, how long the control bar stays after the pointer last moved or a key was pressed. Paused, ended, loading, failed, music, or a keyboard focus inside the bar: it stays.
     pub const CONTROLS_HIDE: Duration = Duration::from_millis(2000);
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: how far Left and Right (or a click on the seek bar's keyboard focus) move in a video.
+    /// Proposed (ALI-2358): how far Left and Right (or a click on the seek bar's keyboard focus) move in a video.
     pub const SEEK_STEP: Duration = Duration::from_millis(5000);
+
+    /// Proposed (ALI-2358): after the last seek by key, how long the player waits before telling the screen reader the new position, so a held key is announced once, where it stops (src/app.rs).
+    pub const SEEK_ANNOUNCE: Duration = Duration::from_millis(500);
+
+    /// Proposed (ALI-2358): two clicks on a video this close together are a double-click, which toggles full screen (src/app.rs).
+    pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 }
 
 /// Unitless multiples.
@@ -389,7 +404,7 @@ pub mod scale {
     /// A line of text's height, as a multiple of the font's own line height, rounded up to a whole pixel (src/ui.rs line_height).
     pub const LINE_HEIGHT: f32 = 1.3;
 
-    /// Proposed for the video and music player (ALI-2358), not drawn yet: how many points of 100 Up and Down (and the volume bar's arrow keys) move the volume.
+    /// Proposed (ALI-2358): how many points of 100 Up and Down (and the volume bar's arrow keys) move the volume.
     pub const VOLUME_STEP: f32 = 5.0;
 }
 

@@ -113,6 +113,18 @@ struct VideoLayer {
     shown: Option<usize>,
 }
 
+/// The player's controls, toasts and panels: a subsurface above the video, in premultiplied
+/// ARGB, clear where nothing is drawn, and unmapped when there's nothing to show, so a
+/// playing video with the bar hidden is the only thing over the window.
+struct Overlay {
+    surface: wl_surface::WlSurface,
+    sub: wl_subsurface::WlSubsurface,
+    viewport: Option<wp_viewport::WpViewport>,
+    buffers: Vec<Buffer>,
+    pending_damage: Rect,
+    mapped: bool,
+}
+
 /// A video buffer's slot, as its `wl_buffer`'s data.
 pub struct VideoSlot(usize);
 
@@ -183,6 +195,7 @@ pub struct State {
     /// The compositor's main graphics device (`dev_t`), from dmabuf feedback.
     main_device: Option<u64>,
     video: Option<VideoLayer>,
+    overlay: Option<Overlay>,
     /// In full screen, as the compositor last said.
     pub fullscreen: bool,
     pending_fullscreen: bool,
@@ -270,6 +283,7 @@ impl Wl {
             dmabuf: None,
             main_device: None,
             video: None,
+            overlay: None,
             fullscreen: false,
             pending_fullscreen: false,
             outputs: Vec::new(),
@@ -411,6 +425,10 @@ impl Wl {
         let sub = subs.get_subsurface(&surface, parent, &self.qh, ());
         // Frames arrive at the video's own pace, not the window's.
         sub.set_desync();
+        // Always under the player's controls.
+        if let Some(o) = &s.overlay {
+            sub.place_below(&o.surface);
+        }
         // No input: the window beneath takes the pointer, as it does for a picture.
         let empty = compositor.create_region(&self.qh, ());
         surface.set_input_region(Some(&empty));
@@ -462,6 +480,92 @@ impl Wl {
             p.commit();
         }
         true
+    }
+
+    /// Shows the overlay: `frame` is premultiplied ARGB at the window's physical size, and
+    /// `damage` what changed since the last call. Maps it if it wasn't.
+    pub fn overlay_present(&mut self, frame: &[u32], damage: Rect) {
+        let (w, h) = self.physical_size();
+        if w <= 0 || h <= 0 || frame.len() < (w * h) as usize {
+            return;
+        }
+        let qh = self.qh.clone();
+        if self.state.overlay.is_none() {
+            let s = &mut self.state;
+            let (Some(compositor), Some(subs), Some(parent)) = (&s.compositor, &s.subcompositor, &s.surface) else { return };
+            let surface = compositor.create_surface(&qh, ());
+            let sub = subs.get_subsurface(&surface, parent, &qh, ());
+            sub.set_desync();
+            // Above the video, which was made, or will be, as the parent's other child.
+            if let Some(v) = &s.video {
+                sub.place_above(&v.surface);
+            }
+            // The order takes effect with the parent's next commit.
+            parent.commit();
+            let empty = compositor.create_region(&qh, ());
+            surface.set_input_region(Some(&empty));
+            empty.destroy();
+            let viewport = s.viewporter.as_ref().map(|v| v.get_viewport(&surface, &qh, ()));
+            s.overlay = Some(Overlay { surface, sub, viewport, buffers: Vec::new(), pending_damage: Rect::default(), mapped: false });
+        }
+        let full = Rect::new(0, 0, w, h);
+        // A buffer from the overlay's own list: taken out and put back, so the shared
+        // buffer code can run with the state borrowed.
+        let mut o = self.state.overlay.take().expect("made above");
+        std::mem::swap(&mut o.buffers, &mut self.state.buffers);
+        let got = self.state.acquire_buffer_as(w, h, wl_shm::Format::Argb8888, &qh);
+        std::mem::swap(&mut o.buffers, &mut self.state.buffers);
+        let Some(i) = got else {
+            self.state.overlay = Some(o);
+            return;
+        };
+        let damage = if o.mapped { std::mem::take(&mut o.pending_damage).union(damage).intersect(full) } else { full };
+        o.pending_damage = Rect::default();
+        for b in o.buffers.iter_mut() {
+            b.stale = b.stale.union(damage);
+        }
+        let b = &mut o.buffers[i];
+        let clip = b.stale.intersect(full);
+        let wz = w as usize;
+        for y in clip.y..clip.bottom() {
+            let start = y as usize * wz + clip.x as usize;
+            let _ = b.file.write_all_at(bytemuck::cast_slice(&frame[start..start + clip.w as usize]), (start * 4) as u64);
+        }
+        b.stale = Rect::default();
+        b.busy = true;
+        o.surface.attach(Some(&b.wl), 0, 0);
+        o.surface.damage_buffer(damage.x, damage.y, damage.w, damage.h);
+        if let Some(v) = &o.viewport {
+            v.set_destination(self.state.width, self.state.height);
+        } else {
+            o.surface.set_buffer_scale(self.state.integer_scale);
+        }
+        o.surface.commit();
+        o.mapped = true;
+        self.state.overlay = Some(o);
+    }
+
+    /// Takes the overlay off the screen, keeping its buffers for next time.
+    pub fn overlay_hide(&mut self) {
+        let Some(o) = &mut self.state.overlay else { return };
+        if o.mapped {
+            o.surface.attach(None, 0, 0);
+            o.surface.commit();
+            o.mapped = false;
+        }
+    }
+
+    /// Ends the overlay, as when the window shows a picture again.
+    pub fn overlay_end(&mut self) {
+        let Some(o) = self.state.overlay.take() else { return };
+        for b in o.buffers {
+            b.wl.destroy();
+        }
+        if let Some(v) = o.viewport {
+            v.destroy();
+        }
+        o.sub.destroy();
+        o.surface.destroy();
     }
 
     /// Ends the video: the subsurface and its buffers go.
@@ -630,6 +734,10 @@ fn shape_of(c: Cursor) -> cursor_dev::Shape {
 impl State {
     /// The first free buffer of the right size, making one if none is free.
     fn acquire_buffer(&mut self, w: i32, h: i32, qh: &QueueHandle<State>) -> Option<usize> {
+        self.acquire_buffer_as(w, h, wl_shm::Format::Xrgb8888, qh)
+    }
+
+    fn acquire_buffer_as(&mut self, w: i32, h: i32, format: wl_shm::Format, qh: &QueueHandle<State>) -> Option<usize> {
         let mut i = 0;
         while i < self.buffers.len() {
             if self.buffers[i].w != w || self.buffers[i].h != h {
@@ -646,12 +754,12 @@ impl State {
         if let Some(i) = self.buffers.iter().position(|b| !b.busy && !b.retired) {
             return Some(i);
         }
-        let b = self.new_buffer(w, h, qh)?;
+        let b = self.new_buffer(w, h, format, qh)?;
         self.buffers.push(b);
         Some(self.buffers.len() - 1)
     }
 
-    fn new_buffer(&mut self, w: i32, h: i32, qh: &QueueHandle<State>) -> Option<Buffer> {
+    fn new_buffer(&mut self, w: i32, h: i32, format: wl_shm::Format, qh: &QueueHandle<State>) -> Option<Buffer> {
         let size = (w as usize) * (h as usize) * 4;
         if size > i32::MAX as usize {
             return None;
@@ -661,7 +769,7 @@ impl State {
         let pool = self.shm.as_ref()?.create_pool(fd.as_fd(), size as i32, qh, ());
         let id = self.next_buffer_id;
         self.next_buffer_id = id.wrapping_add(1);
-        let wl = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, qh, id);
+        let wl = pool.create_buffer(0, w, h, w * 4, format, qh, id);
         pool.destroy();
         Some(Buffer { wl, file: File::from(fd), w, h, busy: false, stale: Rect::new(0, 0, w, h), retired: false, id })
     }
@@ -909,13 +1017,16 @@ impl Dispatch<wl_callback::WlCallback, ()> for State {
 
 impl Dispatch<wl_buffer::WlBuffer, u32> for State {
     fn event(s: &mut State, _: &wl_buffer::WlBuffer, e: wl_buffer::Event, id: &u32, _: &Connection, _: &QueueHandle<State>) {
-        if let wl_buffer::Event::Release = e
-            && let Some(i) = s.buffers.iter().position(|b| b.id == *id)
-        {
-            if s.buffers[i].retired {
-                s.buffers.swap_remove(i).wl.destroy();
-            } else {
-                s.buffers[i].busy = false;
+        if let wl_buffer::Event::Release = e {
+            let list = if s.buffers.iter().any(|b| b.id == *id) { Some(&mut s.buffers) } else { s.overlay.as_mut().map(|o| &mut o.buffers) };
+            if let Some(list) = list
+                && let Some(i) = list.iter().position(|b| b.id == *id)
+            {
+                if list[i].retired {
+                    list.swap_remove(i).wl.destroy();
+                } else {
+                    list[i].busy = false;
+                }
             }
         }
     }

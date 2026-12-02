@@ -109,6 +109,11 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// One pixel blended toward `color` by `a` (0 to 255), inside the clip.
+    pub fn blend_at(&mut self, x: i32, y: i32, color: u32, a: u32) {
+        self.blend_px(x, y, color, a);
+    }
+
     fn blend_px(&mut self, x: i32, y: i32, color: u32, a: u32) {
         if self.clip.contains(x, y) {
             let p = &mut self.px[(y * self.w + x) as usize];
@@ -152,7 +157,7 @@ impl<'a> Canvas<'a> {
         for row in area.y..area.bottom() {
             for col in area.x..area.right() {
                 let m = ((row - y) * mw + (col - x)) as usize * 4;
-                let c = (data[m] as u32) << 16 | (data[m + 1] as u32) << 8 | data[m + 2] as u32;
+                let c = 0xff00_0000 | (data[m] as u32) << 16 | (data[m + 1] as u32) << 8 | data[m + 2] as u32;
                 let p = &mut self.px[(row * self.w + col) as usize];
                 *p = blend(*p, c, data[m + 3] as u32);
             }
@@ -160,7 +165,9 @@ impl<'a> Canvas<'a> {
     }
 }
 
-/// Blends two XRGB colors. `a` is 0 to 255.
+/// Blends two colors. `a` is 0 to 255. The top byte is blended too, so on the player's
+/// overlay, whose pixels are premultiplied ARGB, an opaque colour (top byte 0xff) drawn
+/// with coverage `a` over a clear pixel comes out right; in an XRGB frame it's ignored.
 #[inline]
 pub fn blend(dst: u32, src: u32, a: u32) -> u32 {
     // Widened so weights run 0 to 256 and the shift is exact at both ends.
@@ -168,7 +175,13 @@ pub fn blend(dst: u32, src: u32, a: u32) -> u32 {
     let ia = 256 - a;
     let rb = (((src & 0xff00ff) * a + (dst & 0xff00ff) * ia) >> 8) & 0xff00ff;
     let g = (((src & 0x00ff00) * a + (dst & 0x00ff00) * ia) >> 8) & 0x00ff00;
-    rb | g
+    let alpha = ((((src >> 24) * a + (dst >> 24) * ia) >> 8) & 0xff) << 24;
+    rb | g | alpha
+}
+
+/// `color` as an opaque premultiplied ARGB pixel, for the player's overlay.
+pub const fn opaque(color: u32) -> u32 {
+    color | 0xff00_0000
 }
 
 #[cfg(test)]
@@ -207,5 +220,15 @@ mod tests {
         assert_eq!(blend(0x123456, 0xabcdef, 0), 0x123456);
         assert_eq!(blend(0x123456, 0xabcdef, 255), 0xabcdef);
         assert_eq!(blend(0x000000, 0xffffff, 128) & 0xff, 128);
+    }
+
+    #[test]
+    fn an_opaque_colour_over_clear_comes_out_premultiplied() {
+        assert_eq!(blend(0, opaque(0x204060), 255), 0xff20_4060);
+        assert_eq!(blend(0, opaque(0x204060), 0), 0);
+        let half = blend(0, opaque(0xffffff), 128);
+        assert!((half >> 24).abs_diff(128) <= 1 && (half & 0xff).abs_diff(128) <= 1, "{half:08x}");
+        assert!((half & 0xff) <= half >> 24, "never brighter than its alpha");
+        assert_eq!(blend(opaque(0x102030), 0x405060, 0) >> 24, 0xff, "an opaque pixel stays opaque");
     }
 }

@@ -24,8 +24,6 @@ const EXIT_SANDBOX: i32 = 6;
 pub enum Command {
     Play,
     Pause,
-    /// By this many seconds, back if negative.
-    SeekBy(f64),
     /// To this many seconds from the start.
     SeekTo(f64),
     /// 0 to 100.
@@ -43,7 +41,6 @@ impl Command {
         match self {
             Command::Play => "play".into(),
             Command::Pause => "pause".into(),
-            Command::SeekBy(s) => format!("seek {s:.3}"),
             Command::SeekTo(s) => format!("seekat {:.3}", s.max(0.0)),
             Command::Volume(v) => format!("volume {:.0}", v.clamp(0.0, 100.0)),
             Command::Mute(true) => "mute".into(),
@@ -187,7 +184,6 @@ mod tests {
 
     #[test]
     fn commands_are_the_lines_the_helper_reads() {
-        assert_eq!(Command::SeekBy(-5.0).line(), "seek -5.000");
         assert_eq!(Command::SeekTo(-1.0).line(), "seekat 0.000", "never before the start");
         assert_eq!(Command::Volume(130.0).line(), "volume 100");
         assert_eq!(Command::Mute(true).line(), "mute");

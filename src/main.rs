@@ -367,6 +367,14 @@ fn run(o: Opening) -> i32 {
                 mark(stamp, "accessibility started");
             }
         }
+        // The player's bar, toasts and key list, above the video.
+        if wl.state.configured && app.media.is_some() {
+            match app.paint_overlay() {
+                Some(d) if !d.is_empty() => wl.overlay_present(&app.overlay, d),
+                Some(_) => {}
+                None => wl.overlay_hide(),
+            }
+        }
         if app.a11y_dirty
             && let Some(a) = &mut a11y
         {
