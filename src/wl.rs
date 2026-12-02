@@ -935,8 +935,8 @@ impl Dispatch<dmabuf::ZwpLinuxDmabufV1, ()> for State {
 
 impl Dispatch<dmabuf_feedback::ZwpLinuxDmabufFeedbackV1, ()> for State {
     fn event(s: &mut State, _: &dmabuf_feedback::ZwpLinuxDmabufFeedbackV1, e: dmabuf_feedback::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
-        // The format table's descriptor is dropped with the event: formats are the
-        // helper's choice, and every compositor takes XRGB8888.
+        // The main device says which card to draw on; the format table which buffers the
+        // compositor takes, so a bad one from the helper is refused before it's sent.
         match e {
             dmabuf_feedback::Event::MainDevice { device } => {
                 if let Ok(bytes) = <[u8; 8]>::try_from(device.as_slice()) {

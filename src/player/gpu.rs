@@ -66,6 +66,9 @@ pub struct Session {
     socket: OwnedFd,
     /// The socket has closed: the helper is gone.
     pub gone: bool,
+    /// It closed cleanly (end of stream), as a helper exiting does; not a read error with
+    /// the helper perhaps still running.
+    closed_cleanly: bool,
 }
 
 impl Session {
@@ -90,7 +93,7 @@ impl Session {
             if e.kind() == std::io::ErrorKind::NotFound { "bubblewrap (bwrap), which keeps video in a sandbox, isn't installed".to_string() } else { format!("the player didn't start ({e})") }
         })?;
         rustix::io::ioctl_fionbio(&socket, true).map_err(|_| "the player didn't start".to_string())?;
-        Ok(Session { child, socket, gone: false })
+        Ok(Session { child, socket, gone: false, closed_cleanly: false })
     }
 
     /// For the loop's poll.
@@ -111,6 +114,7 @@ impl Session {
                 }
                 Ok(None) => {
                     self.gone = true;
+                    self.closed_cleanly = true;
                     break;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -131,10 +135,12 @@ impl Session {
     /// After `gone`: why, if it wasn't a clean exit. Waits for the helper, which has
     /// closed its socket and so is ending.
     pub fn failure(&mut self) -> Option<String> {
-        // Its socket can also fail with the helper still running: ended first, so this never
-        // waits on it. On one that has already exited, the kill does nothing and its own
-        // exit code is read.
-        let _ = self.child.kill();
+        // A clean end of the socket is the helper exiting: bubblewrap follows once it has
+        // reaped it, with its exit code, which says why. After a read error the helper may
+        // still be running, so it's ended first and never waited on.
+        if !self.closed_cleanly {
+            let _ = self.child.kill();
+        }
         let status = self.child.wait().ok()?;
         match status.code() {
             Some(0) => None,
