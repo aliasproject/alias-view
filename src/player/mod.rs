@@ -219,6 +219,8 @@ impl Media {
                         self.shown = None;
                     }
                 }
+                // A file that can't play shows its reason; no more frames go up.
+                Said::Frame { slot } if self.error.is_some() => self.send(Command::Release(slot)),
                 Said::Frame { slot } => {
                     let Some(b) = self.buffers[slot] else {
                         self.send(Command::Release(slot));
@@ -279,6 +281,11 @@ impl Media {
             }
             self.session = None;
             changed = true;
+        }
+        // A file that can't play stops: its helper ends (with the session), so no sound
+        // plays on under the reason.
+        if self.error.is_some() && self.session.is_some() {
+            self.session = None;
         }
         // A file that can't play shows its reason, not a frozen frame over it.
         if self.error.is_some() && self.shown.is_some() {
