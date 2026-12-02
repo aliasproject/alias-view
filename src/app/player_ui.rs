@@ -76,6 +76,7 @@ impl App {
     /// Tells the screen reader, politely.
     pub(super) fn say(&mut self, text: String) {
         self.announcement = Some(text);
+        self.announce_flip = !self.announce_flip;
         self.a11y_dirty = true;
     }
 
@@ -85,7 +86,7 @@ impl App {
     }
 
     /// Only the bar changed.
-    fn overlay_bar(&mut self) {
+    pub(super) fn overlay_bar(&mut self) {
         if let Some(l) = self.bar_layout() {
             self.overlay_damage = self.overlay_damage.union(l.bar);
         }
@@ -104,7 +105,8 @@ impl App {
     /// The music view's layout.
     pub(super) fn music_layout(&mut self) -> MusicLayout {
         let (w, h, scale) = (self.win.0 as i32, self.win.1 as i32, self.scale);
-        let line = self.ensure_text().map_or(ui::px(25.0 / scale::LINE_HEIGHT as f64, scale), |t| ui::line_height(t));
+        // Without a font, the line the type tokens give.
+        let line = self.ensure_text().map_or(ui::px(crate::text::UI_PX as f64 * scale::LINE_HEIGHT as f64, scale), |t| ui::line_height(t));
         MusicLayout::new(w, h, scale, line)
     }
 
@@ -183,6 +185,9 @@ impl App {
                 }
                 true
             }
+            // A file that can't play has nothing to seek: Left and Right change file, as for
+            // pictures.
+            k::KEY_Left | k::KEY_KP_Left | k::KEY_Right | k::KEY_KP_Right if focus.is_none() && self.media.as_ref().is_some_and(|m| !m.heard || m.error.is_some()) => false,
             k::KEY_Left | k::KEY_KP_Left | k::KEY_Right | k::KEY_KP_Right | k::KEY_Up | k::KEY_KP_Up | k::KEY_Down | k::KEY_KP_Down => {
                 let up = matches!(sym, k::KEY_Right | k::KEY_KP_Right | k::KEY_Up | k::KEY_KP_Up);
                 let sideways = matches!(sym, k::KEY_Left | k::KEY_KP_Left | k::KEY_Right | k::KEY_KP_Right);
@@ -233,9 +238,8 @@ impl App {
                 true
             }
             k::KEY_t => {
+                // Said each time, even unchanged: each announcement goes in the other node.
                 if let Some(text) = self.media.as_ref().map(|m| m.position_text()) {
-                    // Said again even if unchanged: the screen reader is asked each time.
-                    self.announcement = None;
                     self.say(text);
                 }
                 true

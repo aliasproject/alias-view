@@ -19,6 +19,7 @@ pub const GRID: NodeId = NodeId(5);
 pub const STATUS: NodeId = NodeId(6);
 pub const CONTROLS: NodeId = NodeId(7);
 const SONG: NodeId = NodeId(8);
+const ANNOUNCE: [NodeId; 2] = [NodeId(10), NodeId(11)];
 const BYLINE: NodeId = NodeId(9);
 const CONTROL: u64 = 300;
 const INFO_LINE: u64 = 100;
@@ -86,6 +87,9 @@ pub struct Snapshot<'a> {
     pub player: Option<PlayerSnap>,
     /// The picture node's role: an image, or a video.
     pub video: bool,
+    /// Something to say once, politely, and which of two nodes to say it in: alternating,
+    /// the same words twice still change a node, so they're said again.
+    pub announce: Option<(String, bool)>,
 }
 
 pub fn tree(s: &Snapshot) -> TreeUpdate {
@@ -208,6 +212,17 @@ pub fn tree(s: &Snapshot) -> TreeUpdate {
     }
     nodes.push((STATUS, status));
     children.push(STATUS);
+    for (i, id) in ANNOUNCE.into_iter().enumerate() {
+        let mut n = Node::new(Role::Status);
+        n.set_live(Live::Polite);
+        if let Some((text, flip)) = &s.announce
+            && usize::from(*flip) == i
+        {
+            n.set_value(text.clone());
+        }
+        nodes.push((id, n));
+        children.push(id);
+    }
     root.set_children(children);
     nodes.push((ROOT, root));
     TreeUpdate { nodes, tree: Some(TreeInfo::new(ROOT)), tree_id: TreeId::ROOT, focus }
@@ -308,6 +323,21 @@ mod tests {
         assert_eq!(control_index(tile_id(0)), None);
     }
 
+    #[test]
+    fn the_same_words_twice_land_in_different_nodes() {
+        let mut s = snap();
+        let value = |t: &TreeUpdate, id: NodeId| t.nodes.iter().find(|(i, _)| *i == id).and_then(|(_, n)| n.value().map(str::to_string));
+        s.announce = Some(("1:23 of 4:56".into(), false));
+        let a = tree(&s);
+        s.announce = Some(("1:23 of 4:56".into(), true));
+        let b = tree(&s);
+        assert_eq!((value(&a, ANNOUNCE[0]).as_deref(), value(&a, ANNOUNCE[1])), (Some("1:23 of 4:56"), None));
+        assert_eq!((value(&b, ANNOUNCE[0]), value(&b, ANNOUNCE[1]).as_deref()), (None, Some("1:23 of 4:56")));
+        s.announce = None;
+        let c = tree(&s);
+        assert_eq!((value(&c, ANNOUNCE[0]), value(&c, ANNOUNCE[1])), (None, None), "said once, then gone");
+    }
+
     fn snap() -> Snapshot<'static> {
         Snapshot {
             title: "photo.jpg (3 of 12)",
@@ -319,6 +349,7 @@ mod tests {
             status: None,
             player: None,
             video: false,
+            announce: None,
         }
     }
 
