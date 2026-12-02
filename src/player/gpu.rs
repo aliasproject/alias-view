@@ -151,7 +151,15 @@ impl Session {
         // A clean end of the socket is the helper exiting: bubblewrap follows once it has
         // reaped it, with its exit code, which says why. After a read error the helper may
         // still be running, so it's ended first and never waited on.
+        // A close can also show up as a reset (the helper left with commands unread): a
+        // moment's grace lets a helper that's exiting anyway finish, with its code.
         if !self.closed_cleanly {
+            for _ in 0..10 {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
             let _ = self.child.kill();
         }
         let status = self.child.wait().ok()?;
