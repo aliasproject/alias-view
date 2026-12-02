@@ -101,8 +101,11 @@ pub struct App {
     /// The player's overlay, premultiplied ARGB at the window's size, and what changed.
     pub overlay: Vec<u32>,
     overlay_damage: Rect,
-    /// What the screen reader was last told.
+    /// What the screen reader is to be told, until the next tree carries it.
     announcement: Option<String>,
+    /// Which of the two announcement nodes it goes in, so the same words twice are still
+    /// a change, and said again.
+    announce_flip: bool,
     /// When to say the position after seeking by key.
     seek_said_at: Option<Instant>,
     last_click: Option<Instant>,
@@ -159,6 +162,7 @@ impl App {
             overlay: Vec::new(),
             overlay_damage: Rect::default(),
             announcement: None,
+            announce_flip: false,
             seek_said_at: None,
             last_click: None,
             toggle_fullscreen: false,
@@ -258,7 +262,14 @@ impl App {
         match want {
             Some((path, _)) if self.media.as_ref().is_some_and(|m| m.path == path) => {}
             Some((path, kind)) => {
+                // The keyboard focus stays on the same control from one file to the next
+                // (Next pressed again goes on), except Full screen, which a song hasn't.
+                let focus = self.controls.focus.filter(|f| kind == player::Kind::Video || *f != crate::player::bar::Control::FullScreen);
                 self.close_media(wl);
+                // Full screen carries from one video to the next; a song has no full screen.
+                if kind != player::Kind::Video && wl.state.fullscreen {
+                    wl.set_fullscreen(false);
+                }
                 let b = self.media_box(kind);
                 let size = (b.w.max(1) as u32, b.h.max(1) as u32);
                 self.media = Some(if wl.can_show_video() {
@@ -266,7 +277,7 @@ impl App {
                 } else {
                     Media::failed(path, kind, "this desktop can't show video from another process (it lacks linux-dmabuf)".into())
                 });
-                self.controls = Controls { focus: self.controls.focus, ..Controls::default() };
+                self.controls = Controls { focus, ..Controls::default() };
                 self.seek_said_at = None;
                 let opening = format!("Opening {}", self.name());
                 self.say(opening);
@@ -278,6 +289,9 @@ impl App {
             None => {
                 if self.media.is_some() {
                     self.close_media(wl);
+                    if wl.state.fullscreen {
+                        wl.set_fullscreen(false);
+                    }
                     self.all();
                     self.a11y_dirty = true;
                 }
@@ -294,15 +308,21 @@ impl App {
         let Some(kind) = self.media.as_ref().map(|m| m.kind) else { return };
         let b = self.media_box(kind);
         let scale = self.scale;
+        if let Some(m) = &mut self.media {
+            m.replace(wl, b, scale);
+        }
         let Some(m) = &mut self.media else { return };
         let before = (m.phase(), m.has_picture, m.meta.clone());
         if m.pump(wl, b, scale) {
             let after = (m.phase(), m.has_picture, m.meta.clone());
-            // The window under the video changes only with these; the bar with any news.
+            // The window under the video, and the overlay's cover corners, change only with
+            // these; otherwise only the bar has news.
             if after != before {
                 self.all();
+                self.overlay_all();
+            } else {
+                self.overlay_bar();
             }
-            self.overlay_all();
             self.a11y_dirty = true;
             self.after_media_news(Some(before.0));
         }
@@ -319,9 +339,6 @@ impl App {
             wl.overlay_end();
             self.controls = Controls::default();
             self.seek_said_at = None;
-            if wl.state.fullscreen {
-                wl.set_fullscreen(false);
-            }
         }
     }
 
@@ -1030,7 +1047,10 @@ impl App {
         // Past the size limit there's no full-size copy to make a PNG of: only the file goes.
         let whole = self.img().map_or(Ok(()), |(w, h)| crate::pixels::check_size(w, h));
         let mut mimes: Vec<(String, Producer)> = Vec::new();
-        if whole.is_ok() {
+        // A video or song goes as the file only: no picture to make, and the picture
+        // decoders never see it.
+        let media = player::kind_of(&path).is_some();
+        if whole.is_ok() && !media {
             mimes.push(("image/png".into(), make_png));
         }
         // The file as it is, too, when it's a type other programs commonly take.
@@ -1319,8 +1339,9 @@ impl App {
             info: self.show_info.then(|| self.info_rows()),
             help: self.show_help.then(|| keys.to_vec()),
             grid: self.grid.as_ref().map(|g| (self.files.iter().map(|p| Self::name_of(p)).collect(), g.focus)),
-            // A toast is on screen and said; otherwise the player's last announcement.
-            status: self.toast.as_ref().map(|(m, _)| m.as_str()).or(self.announcement.as_deref()),
+            status: self.toast.as_ref().map(|(m, _)| m.as_str()),
+            // Said once: published in this tree, then gone from the next.
+            announce: self.announcement.take().map(|a| (a, self.announce_flip)),
             player,
             video,
         };
