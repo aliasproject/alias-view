@@ -1,5 +1,5 @@
 //! The Wayland connection: one window, input, shared-memory buffers, the clipboard.
-//! Gannet's approach, cut down to what a picture viewer needs. Painting happens only on
+//! Gannet's approach, cut down to what a media viewer needs. Painting happens only on
 //! request, paced by frame callbacks, and nothing here runs unless the compositor or
 //! the app has something to say.
 //!

@@ -1,4 +1,4 @@
-//! Alias View: aliasOS's picture viewer.
+//! Alias View: aliasOS's media viewer, for pictures, video and music.
 //!
 //! Startup is the point: the first picture is read on its own thread while the Wayland
 //! connection comes up, and once its size is known the window opens around it. A JPEG

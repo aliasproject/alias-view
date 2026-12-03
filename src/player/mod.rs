@@ -15,12 +15,19 @@ use crate::canvas::Rect;
 use crate::wl::{VIDEO_SLOTS, VideoBuffer, Wl};
 use gpu::{Command, MetaField, Said, Session};
 
-/// The containers aliasOS sends to a video player (`install/user/mimetypes.sh`), and their
-/// usual other names.
-const VIDEO: &[&str] = &["mp4", "m4v", "mkv", "webm", "mov", "avi", "flv", "wmv", "mpeg", "mpg", "ogv", "ogm", "3gp", "3g2", "asf"];
+/// The containers aliasOS sends to a video player (`install/user/mimetypes.sh`), and every
+/// other name shared-mime-info gives their types, so whatever the desktop file's `MimeType=`
+/// brings in plays: .f4v, .lrv and .lrf are MP4; .qt and .moov QuickTime; .divx and .avf
+/// AVI; .vob and .mpe MPEG; .3gpp, .3gp2 and .3gpp2 3GPP. Left out: .qtvr (QuickTime VR
+/// panoramas and object movies, which libmpv can't show as they're meant to be).
+const VIDEO: &[&str] = &[
+    "mp4", "m4v", "f4v", "lrv", "lrf", "mkv", "webm", "mov", "qt", "moov", "avi", "divx", "avf", "flv", "wmv", "mpeg", "mpg", "mpe", "vob", "ogv", "ogm", "3gp", "3gpp", "3g2", "3gp2", "3gpp2", "asf",
+];
 /// Sound files. Plain `.ogg` is here: it's nearly always sound, and a video in one still
-/// plays, shown as its picture.
-const MUSIC: &[&str] = &["mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "wma", "aif", "aiff", "mka", "wv", "ape"];
+/// plays, shown as its picture. So are .mp2 (MPEG audio, `audio/mp2`) and .3ga (3GPP's
+/// sound-only name, AMR from phone recorders), though shared-mime-info also gives them
+/// video types. .mpga is MP3, .f4a MP4 audio, .adts AAC, .spx Speex in Ogg and .wvp WavPack.
+const MUSIC: &[&str] = &["mp3", "mpga", "mp2", "flac", "ogg", "oga", "opus", "spx", "m4a", "f4a", "aac", "adts", "wav", "wma", "aif", "aiff", "mka", "wv", "wvp", "ape", "3ga"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -435,6 +442,22 @@ mod tests {
         assert_eq!(kind_of_name("photo.jpg"), None);
         assert_eq!(kind_of_name(".mp4"), None, "a hidden name with no stem");
         assert_eq!(kind_of_name("mp4"), None);
+    }
+
+    /// Every extension shared-mime-info gives a type in the desktop file's `MimeType=`, so a
+    /// file "Open with" hands over plays rather than failing as a picture. .ass (a subtitle
+    /// name `audio/aac` also claims), .qtvr (QuickTime VR) and `NNN.vdr` stay out.
+    #[test]
+    fn the_desktop_files_other_names_play() {
+        for ext in ["f4v", "lrv", "lrf", "qt", "moov", "divx", "avf", "vob", "mpe", "3gpp", "3gp2", "3gpp2"] {
+            assert_eq!(kind_of_name(&format!("clip.{ext}")), Some(Kind::Video), "{ext}");
+        }
+        for ext in ["mp2", "mpga", "f4a", "adts", "spx", "wvp", "3ga"] {
+            assert_eq!(kind_of_name(&format!("song.{ext}")), Some(Kind::Music), "{ext}");
+        }
+        for name in ["subs.ass", "pano.qtvr", "001.vdr"] {
+            assert_eq!(kind_of_name(name), None, "{name}");
+        }
     }
 
     #[test]
