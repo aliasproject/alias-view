@@ -73,6 +73,24 @@ pub struct Colors {
     pub danger: Rgb,
 }
 
+impl Colors {
+    /// The same colours as opaque premultiplied ARGB, for drawing on the player's overlay,
+    /// which is clear where nothing is drawn.
+    pub fn opaque(self) -> Colors {
+        use crate::canvas::opaque;
+        Colors {
+            dark: self.dark,
+            base: opaque(self.base),
+            panel: opaque(self.panel),
+            border: opaque(self.border),
+            foreground: opaque(self.foreground),
+            muted: opaque(self.muted),
+            accent: opaque(self.accent),
+            danger: opaque(self.danger),
+        }
+    }
+}
+
 /// Parses `colors.toml` by hand: only `key = "#rrggbb"` lines matter, and this is read
 /// before the first frame, so it's not worth a TOML dependency. Anything malformed is
 /// ignored.

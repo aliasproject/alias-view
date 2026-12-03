@@ -1,10 +1,10 @@
 # Alias View
 
-aliasOS's picture viewer. It replaces `imv` as the default for pictures; video and
-audio stay with `mpv`. Rust, drawn on the CPU straight onto Wayland with no toolkit, in
+aliasOS's picture viewer, which also plays video and music (ALI-2358, to replace `mpv`). It
+replaces `imv` as the default for pictures. Rust, drawn on the CPU straight onto Wayland with no toolkit, in
 the style of [Gannet](../gannet), aliasOS's file manager.
 
-    alias-view FILE...     # those pictures, in that order
+    alias-view FILE...     # those pictures (or videos and songs), in that order
     alias-view FILE        # that picture, then the rest of its folder
     alias-view FOLDER      # the folder, from its first picture
 
@@ -29,6 +29,36 @@ already has the picture in it.
 | `?` | The key list |
 | Escape, `q` | Escape closes a panel, leaves zoom or the grid, then quits; `q` quits |
 
+### In a video or song
+
+From the design canvas's player boards, with Mike's decisions of 2026-12-02.
+
+| Keys | What they do |
+| --- | --- |
+| Space, `k` | Play or pause; after the end, play again from the start |
+| Left, Right | Back or forward 5 s. Pictures keep Left and Right for the previous and next file |
+| Up, Down | Volume down or up by 5 |
+| `m` | Mute or unmute |
+| `f`, double-click | Full screen, or back (videos) |
+| `n`, Page Down / `p`, Page Up | Next or previous file in the folder |
+| Home | Back to the start |
+| `t` | Says the position to a screen reader: "1:23 of 4:56" |
+| Tab, Shift+Tab | Through the control bar: Previous, Play, Next, Position, Mute, Volume, Full screen. Enter or Space presses a button; arrows move a slider |
+| `?` | The key list |
+| Escape, `q` | Escape leaves full screen, then quits |
+
+The media keys (play, pause, next, previous, volume, mute) work while the window has the
+keyboard.
+
+The control bar hides 2 s after the pointer last moved or a key was pressed while a video
+plays, in a window and in full screen. It stays while the video is paused or has ended,
+for music, and while the keyboard focus is in it. The mouse pointer hides with the bar and
+comes back with it: on any pointer motion, and on a key, a click or a pause. It hides only
+where the desktop offers cursor-shape-v1, without which its shape couldn't be set again.
+A video stops on its last frame with a
+replay icon and never goes on by itself; a song plays on to the next song in the folder
+and stops after the last.
+
 ## Formats
 
 JPEG, PNG, WebP (still and animated), GIF (animated), BMP, TIFF, ICO, AVIF, HEIC/HEIF,
@@ -39,6 +69,16 @@ Any picture up to 268 megapixels (2^28 pixels, 1 GiB decoded) opens at full size
 file that claims more is shown at screen size where its format allows that without
 holding the whole picture (baseline JPEG, PNG that isn't interlaced); zooming in then enlarges the screen
 copy and says why, and copying offers only the file itself.
+
+Video: mp4, m4v, mkv, webm, mov, avi, flv, wmv, mpeg, ogv, 3gp and asf. Music: mp3, flac,
+ogg, opus, m4a, aac, wav, wma, aiff, mka, wv and ape, with the cover art the file holds.
+They play in [alias-playback](https://github.com/aliasproject/alias-playback)'s GPU
+helper: libmpv in a bubblewrap jail (with Landlock and a seccomp filter), decoding on the
+graphics card where it can (NVDEC, VA-API or V4L2, else the CPU) and drawing into
+buffers it hands over as dmabufs. They show in a subsurface above the window, so video
+never decodes in this process and its frames never pass through it. Sound goes through
+the session's PulseAudio socket (PipeWire serves it), bound into the jail read-only. Needs
+`bwrap`, libmpv, and a compositor with linux-dmabuf.
 
 ## How it's fast
 
@@ -138,6 +178,7 @@ Each is here for one job, and the crate itself has no unsafe code
 | `resvg` | SVG, drawn at the window's size |
 | `libheif-rs` | HEIC and AVIF through libheif. No pure Rust HEVC decoder exists, and libheif with its codec threads decodes the 24 MP HEIC in about 100 ms. |
 | `accesskit`, `accesskit_unix` | Screen readers, over AT-SPI |
+| `alias-playback` | Video and music: libmpv in a jailed helper, its frames as dmabufs (Alias Project's own crate; its `unsafe` FFI lives there) |
 | `blocking` | Not used directly; pinned to 1.6.2 for zbus under accesskit_unix, because 1.7.0's last pool thread never exits and wakes twice a second |
 
 Test-only: `jpeg-encoder` and `zune-jpegxl` make test pictures; `zune-core` is the
@@ -155,6 +196,15 @@ latter's options.
   background and the tiles; all text is held to 4.5:1 on what it sits on. A theme whose
   colours fall short is pulled up to those ratios, and a unit test checks the built-in
   palettes with the WCAG formula.
+- The player's controls are AccessKit buttons, toggle buttons (Play, Mute, Full screen,
+  pressed or not) and sliders (Position "1:23 of 4:56", Volume "80%" or "Muted, 80% when
+  unmuted") in Tab order, with the focus ring on the focused one. Opening, pausing,
+  playing, the end, a failure, a change of volume and a seek by key (once the keys stop)
+  are announced politely; nothing is announced by itself while a video plays.
+- Nothing in the player is told by colour alone: play, pause and replay are different
+  icons, the played part of a slider is 4 px against the rest's 2 px, and hover fills a
+  button behind its icon. The bar is opaque, so its text and icons keep their contrast
+  over any video.
 - Grid tiles are 168 px; nothing clickable is smaller than 44x44. Overlays rearrange
   themselves to fit (two columns, or label above value), and a test checks the key list
   fits the smallest window at 100%, 125% and 200%.
@@ -189,6 +239,8 @@ that the list matches what the viewer derives (`cargo test`).
     src/view.rs            fit and zoom maths
     src/ui.rs              overlays and the grid's layout
     src/a11y.rs            the AccessKit tree
+    src/player/            video and music: the helper (gpu.rs), the bar (bar.rs), icons
+    src/app/player_ui.rs   the player's keys, pointer, bar hiding and announcements
     src/exif.rs            orientation, date and camera
     src/trash.rs           the freedesktop Trash, and putting things back
     src/theme.rs, text.rs, canvas.rs, sort.rs   Gannet's, trimmed
@@ -197,4 +249,5 @@ that the list matches what the viewer derives (`cargo test`).
 
 ## Licence
 
-MIT. Copyright (c) 2026 Alias Project, Inc.
+MIT. Copyright (c) 2026 Alias Project, Inc. The player's icons are Lucide's, under the
+ISC licence (see `LICENSE`).

@@ -24,6 +24,21 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Esc, q", "Back out, quit"),
 ];
 
+/// The key list in a video or song (the canvas's "Player · Keys" board).
+pub const PLAYER_KEYS: &[(&str, &str)] = &[
+    ("Space, k", "Play, pause"),
+    ("Left, Right", "Back, forward 5 s"),
+    ("Up, Down", "Volume"),
+    ("m", "Mute"),
+    ("f, double-click", "Full screen"),
+    ("n, PgDn / p, PgUp", "Next, previous file"),
+    ("Home", "Back to the start"),
+    ("t", "Say the position"),
+    ("Tab", "The controls"),
+    ("?", "These keys"),
+    ("Esc, q", "Leave full screen, quit"),
+];
+
 /// Sizes in logical pixels, from design/tokens.json (src/tokens.rs).
 pub const MARGIN: f64 = spacing::MARGIN as f64;
 pub const PAD: f64 = spacing::PAD as f64;
@@ -305,10 +320,13 @@ mod tests {
             let mut text = Text::new(crate::text::UI_PX * scale as f32, false);
             assert!(text.add_font(&path, index));
             let colors = crate::theme::builtin(true);
-            let rows: Vec<(String, String)> = KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-            let (r, all) = draw_rows(&mut c, &mut text, &colors, scale, "Keys", &rows, Anchor::Centre);
-            assert!(r.x >= 0 && r.y >= 0 && r.right() <= w && r.bottom() <= h, "{r:?}");
-            assert!(all, "at {scale}x some keys were cut off");
+            // The pictures' list and the player's.
+            for list in [KEYS, PLAYER_KEYS] {
+                let rows: Vec<(String, String)> = list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+                let (r, all) = draw_rows(&mut c, &mut text, &colors, scale, "Keys", &rows, Anchor::Centre);
+                assert!(r.x >= 0 && r.y >= 0 && r.right() <= w && r.bottom() <= h, "{r:?}");
+                assert!(all, "at {scale}x some keys were cut off");
+            }
         }
     }
 }

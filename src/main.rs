@@ -90,6 +90,10 @@ fn main() {
             for (k, v) in ui::KEYS {
                 println!("  {k:<22} {v}");
             }
+            println!("\nIn a video or song:");
+            for (k, v) in ui::PLAYER_KEYS {
+                println!("  {k:<22} {v}");
+            }
             0
         }
         Ok(Command::Version) => {
@@ -300,6 +304,7 @@ fn run(o: Opening) -> i32 {
             }
         }
         app.expire(now);
+        wl.hide_cursor(app.pointer_hidden());
         if wl.can_paint() {
             app.animate(now);
         }
@@ -365,6 +370,14 @@ fn run(o: Opening) -> i32 {
                 }
                 app.a11y_dirty = false;
                 mark(stamp, "accessibility started");
+            }
+        }
+        // The player's bar, toasts and key list, above the video.
+        if wl.state.configured && app.media.is_some() {
+            match app.paint_overlay() {
+                Some(d) if !d.is_empty() => wl.overlay_present(&app.overlay, d),
+                Some(_) => {}
+                None => wl.overlay_hide(),
             }
         }
         if app.a11y_dirty

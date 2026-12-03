@@ -2,7 +2,9 @@
 //! jailed GPU helper (`gpu`); its frames, or a song's cover art, show in a subsurface above
 //! the window. The window's own surface keeps the background and whatever is drawn over it.
 
+pub mod bar;
 pub mod gpu;
+pub mod icons;
 
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -81,6 +83,11 @@ pub struct Media {
     pub error: Option<String>,
     /// The size asked of the helper, so it's only told of changes.
     asked: (u32, u32),
+    /// A song that ended has gone on to the next one (or found none), once.
+    pub advanced: bool,
+    /// Where to pick up once loaded, and whether to play: set when the same file opens
+    /// again after the grid closed it.
+    pub resume: Option<(f64, bool)>,
     /// Released by the compositor while still on screen: given back once replaced.
     released_early: [bool; VIDEO_SLOTS],
     /// The box the frame on screen was placed in.
@@ -103,6 +110,8 @@ impl Media {
             meta: Meta::default(),
             error: None,
             asked: size,
+            advanced: false,
+            resume: None,
             released_early: [false; VIDEO_SLOTS],
             placed: None,
         };
@@ -120,9 +129,7 @@ impl Media {
 
     /// A media file that can't be opened at all, with why.
     pub fn failed(path: PathBuf, kind: Kind, why: String) -> Media {
-        let mut m = Media::open(path, kind, Err(why), (1, 1), 100.0, false);
-        m.session = None;
-        m
+        Media::open(path, kind, Err(why), (1, 1), 100.0, false)
     }
 
     pub fn phase(&self) -> Phase {
@@ -160,6 +167,62 @@ impl Media {
             Phase::Playing | Phase::Opening => self.send(Command::Pause),
             Phase::Failed(_) => {}
         }
+    }
+
+    /// Seeks by `by` seconds, and shows the new position at once.
+    pub fn seek_by(&mut self, by: f64) {
+        if !self.heard {
+            return;
+        }
+        let to = (self.state.position + by).clamp(0.0, self.state.duration.max(0.0));
+        self.seek_to(to);
+    }
+
+    /// Seeks to `at` seconds from the start, and shows it at once.
+    pub fn seek_to(&mut self, at: f64) {
+        if !self.heard {
+            return;
+        }
+        let at = at.clamp(0.0, self.state.duration.max(0.0));
+        self.send(Command::SeekTo(at));
+        self.state.position = at;
+        self.state.ended = self.state.ended && at >= self.state.duration;
+    }
+
+    /// Sets the volume, 0 to 100; a change unmutes, as a volume control does.
+    pub fn set_volume(&mut self, v: f64) {
+        let v = v.clamp(0.0, 100.0).round();
+        self.send(Command::Volume(v));
+        self.state.volume = v;
+        if self.state.muted {
+            self.set_muted(false);
+        }
+    }
+
+    pub fn set_muted(&mut self, on: bool) {
+        self.send(Command::Mute(on));
+        self.state.muted = on;
+    }
+
+    /// The position as the screen reader says it: "1:23 of 4:56".
+    pub fn position_text(&self) -> String {
+        if self.state.ended { format!("Ended at {}, on the last frame", clock(self.state.duration)) } else { format!("{} of {}", clock(self.state.position), clock(self.state.duration)) }
+    }
+
+    /// The volume as the screen reader says it.
+    pub fn volume_text(&self) -> String {
+        if self.state.muted { format!("Muted, {:.0}% when unmuted", self.state.volume) } else { format!("{:.0}%", self.state.volume) }
+    }
+
+    /// A song's title, or its file name without the extension.
+    pub fn title(&self) -> String {
+        self.meta.title.clone().unwrap_or_else(|| self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// "artist · album", or whichever there is, with `sep` between.
+    pub fn byline(&self, sep: &str) -> Option<String> {
+        let parts: Vec<&str> = [self.meta.artist.as_deref(), self.meta.album.as_deref()].into_iter().flatten().collect();
+        (!parts.is_empty()).then(|| parts.join(sep))
     }
 
     /// The frame's box changed size (physical px).
@@ -348,6 +411,29 @@ mod tests {
         assert_eq!(clock(3723.0), "1:02:03");
         assert_eq!(clock(f64::NAN), "0:00");
         assert_eq!(clock(-4.0), "0:00");
+    }
+
+    #[test]
+    fn a_song_reads_its_tags_or_its_name() {
+        let mut m = Media::failed("/m/Night Drive.flac".into(), Kind::Music, "x".into());
+        assert_eq!(m.title(), "Night Drive");
+        assert_eq!(m.byline(" · "), None);
+        m.meta = Meta { title: Some("Night Drive".into()), artist: Some("The Test Signals".into()), album: Some("Calibration".into()) };
+        assert_eq!(m.byline(" · ").as_deref(), Some("The Test Signals · Calibration"));
+        m.meta.artist = None;
+        assert_eq!(m.byline(", ").as_deref(), Some("Calibration"));
+    }
+
+    #[test]
+    fn positions_and_volume_read_as_the_canvas_has_them() {
+        let mut m = Media::failed("/m/clip.mp4".into(), Kind::Video, "x".into());
+        m.state = PlayState { position: 83.0, duration: 296.0, volume: 80.0, ..PlayState::default() };
+        assert_eq!(m.position_text(), "1:23 of 4:56");
+        assert_eq!(m.volume_text(), "80%");
+        m.state.muted = true;
+        assert_eq!(m.volume_text(), "Muted, 80% when unmuted");
+        m.state.ended = true;
+        assert_eq!(m.position_text(), "Ended at 4:56, on the last frame");
     }
 
     #[test]

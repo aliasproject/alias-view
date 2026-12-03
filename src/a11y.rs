@@ -17,6 +17,11 @@ pub const INFO: NodeId = NodeId(3);
 pub const HELP: NodeId = NodeId(4);
 pub const GRID: NodeId = NodeId(5);
 pub const STATUS: NodeId = NodeId(6);
+pub const CONTROLS: NodeId = NodeId(7);
+const SONG: NodeId = NodeId(8);
+const ANNOUNCE: [NodeId; 2] = [NodeId(10), NodeId(11)];
+const BYLINE: NodeId = NodeId(9);
+const CONTROL: u64 = 300;
 const INFO_LINE: u64 = 100;
 const HELP_LINE: u64 = 200;
 const TILE: u64 = 10_000;
@@ -29,6 +34,45 @@ pub fn tile_index(id: NodeId) -> Option<usize> {
     id.0.checked_sub(TILE).map(|i| i as usize)
 }
 
+/// The player's control at `i` in its list.
+pub fn control_id(i: usize) -> NodeId {
+    NodeId(CONTROL + i as u64)
+}
+
+pub fn control_index(id: NodeId) -> Option<usize> {
+    id.0.checked_sub(CONTROL).filter(|i| *i < 100).map(|i| i as usize)
+}
+
+/// What a player control is to a screen reader.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ControlKind {
+    Button,
+    /// A toggle button, pressed or not.
+    Toggle(bool),
+    Slider {
+        min: f64,
+        max: f64,
+        value: f64,
+        step: f64,
+        text: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlSnap {
+    pub name: String,
+    pub kind: ControlKind,
+    pub bounds: Rect,
+}
+
+/// The player: its controls, which has the keyboard focus, and a song's words.
+pub struct PlayerSnap {
+    pub controls: Vec<ControlSnap>,
+    pub focus: Option<usize>,
+    /// A song's title and "artist, album".
+    pub song: Option<(String, Option<String>)>,
+}
+
 /// What the tree is built from, so it can be built off the main thread's state.
 pub struct Snapshot<'a> {
     pub title: &'a str,
@@ -39,6 +83,13 @@ pub struct Snapshot<'a> {
     /// Tile names and the focused one.
     pub grid: Option<(Vec<String>, usize)>,
     pub status: Option<&'a str>,
+    /// Set for a video or song; the picture node is then the video or cover art.
+    pub player: Option<PlayerSnap>,
+    /// The picture node's role: an image, or a video.
+    pub video: bool,
+    /// Something to say once, politely, and which of two nodes to say it in: alternating,
+    /// the same words twice still change a node, so they're said again.
+    pub announce: Option<(String, bool)>,
 }
 
 pub fn tree(s: &Snapshot) -> TreeUpdate {
@@ -46,7 +97,7 @@ pub fn tree(s: &Snapshot) -> TreeUpdate {
     let mut root = Node::new(Role::Window);
     root.set_label(s.title.to_string());
     let mut children = vec![PICTURE];
-    let mut picture = Node::new(Role::Image);
+    let mut picture = Node::new(if s.video { Role::Video } else { Role::Image });
     picture.set_label(s.picture.clone());
     picture.set_bounds(s.bounds);
     nodes.push((PICTURE, picture));
@@ -99,6 +150,60 @@ pub fn tree(s: &Snapshot) -> TreeUpdate {
             focus = tile_id(*focused);
         }
     }
+    if let Some(p) = &s.player {
+        if let Some((title, byline)) = &p.song {
+            let mut n = Node::new(Role::Label);
+            n.set_value(title.clone());
+            nodes.push((SONG, n));
+            children.push(SONG);
+            if let Some(b) = byline {
+                let mut n = Node::new(Role::Label);
+                n.set_value(b.clone());
+                nodes.push((BYLINE, n));
+                children.push(BYLINE);
+            }
+        }
+        let mut group = Node::new(Role::Group);
+        group.set_label("Player controls");
+        let ids: Vec<NodeId> = (0..p.controls.len()).map(control_id).collect();
+        for (id, c) in ids.iter().zip(&p.controls) {
+            let mut n = match &c.kind {
+                ControlKind::Button => Node::new(Role::Button),
+                ControlKind::Toggle(on) => {
+                    let mut n = Node::new(Role::Button);
+                    n.set_toggled(accesskit::Toggled::from(*on));
+                    n
+                }
+                ControlKind::Slider { min, max, value, step, text } => {
+                    let mut n = Node::new(Role::Slider);
+                    n.set_min_numeric_value(*min);
+                    n.set_max_numeric_value(*max);
+                    n.set_numeric_value(*value);
+                    n.set_numeric_value_step(*step);
+                    n.set_value(text.clone());
+                    n.add_action(Action::Increment);
+                    n.add_action(Action::Decrement);
+                    n.add_action(Action::SetValue);
+                    n
+                }
+            };
+            n.set_label(c.name.clone());
+            n.set_bounds(c.bounds);
+            if !matches!(c.kind, ControlKind::Slider { .. }) {
+                n.add_action(Action::Click);
+            }
+            n.add_action(Action::Focus);
+            nodes.push((*id, n));
+        }
+        group.set_children(ids);
+        nodes.push((CONTROLS, group));
+        children.push(CONTROLS);
+        if let Some(i) = p.focus
+            && s.help.is_none()
+        {
+            focus = control_id(i);
+        }
+    }
     let mut status = Node::new(Role::Status);
     status.set_live(Live::Polite);
     if let Some(text) = s.status {
@@ -107,6 +212,17 @@ pub fn tree(s: &Snapshot) -> TreeUpdate {
     }
     nodes.push((STATUS, status));
     children.push(STATUS);
+    for (i, id) in ANNOUNCE.into_iter().enumerate() {
+        let mut n = Node::new(Role::Status);
+        n.set_live(Live::Polite);
+        if let Some((text, flip)) = &s.announce
+            && usize::from(*flip) == i
+        {
+            n.set_value(text.clone());
+        }
+        nodes.push((id, n));
+        children.push(id);
+    }
     root.set_children(children);
     nodes.push((ROOT, root));
     TreeUpdate { nodes, tree: Some(TreeInfo::new(ROOT)), tree_id: TreeId::ROOT, focus }
@@ -175,8 +291,66 @@ impl A11y {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_player_has_named_buttons_toggles_and_sliders() {
+        let mut s = snap();
+        s.video = true;
+        s.player = Some(PlayerSnap {
+            controls: vec![
+                ControlSnap { name: "Previous: beach.mkv".into(), kind: ControlKind::Button, bounds: Rect::new(16.0, 810.0, 60.0, 854.0) },
+                ControlSnap { name: "Play".into(), kind: ControlKind::Toggle(true), bounds: Rect::new(64.0, 810.0, 108.0, 854.0) },
+                ControlSnap {
+                    name: "Position".into(),
+                    kind: ControlKind::Slider { min: 0.0, max: 296.0, value: 83.0, step: 5.0, text: "1:23 of 4:56".into() },
+                    bounds: Rect::new(300.0, 810.0, 900.0, 854.0),
+                },
+            ],
+            focus: Some(2),
+            song: None,
+        });
+        let t = tree(&s);
+        let node = |id: NodeId| &t.nodes.iter().find(|(i, _)| *i == id).unwrap().1;
+        assert_eq!(node(PICTURE).role(), Role::Video);
+        assert_eq!(node(control_id(0)).label(), Some("Previous: beach.mkv"));
+        assert_eq!(node(control_id(1)).toggled(), Some(accesskit::Toggled::True));
+        let slider = node(control_id(2));
+        assert_eq!(slider.role(), Role::Slider);
+        assert_eq!(slider.value(), Some("1:23 of 4:56"));
+        assert_eq!(slider.numeric_value(), Some(83.0));
+        assert!(slider.supports_action(Action::Increment) && slider.supports_action(Action::SetValue));
+        assert_eq!(t.focus, control_id(2), "the focused control has the focus");
+        assert_eq!(control_index(control_id(2)), Some(2));
+        assert_eq!(control_index(tile_id(0)), None);
+    }
+
+    #[test]
+    fn the_same_words_twice_land_in_different_nodes() {
+        let mut s = snap();
+        let value = |t: &TreeUpdate, id: NodeId| t.nodes.iter().find(|(i, _)| *i == id).and_then(|(_, n)| n.value().map(str::to_string));
+        s.announce = Some(("1:23 of 4:56".into(), false));
+        let a = tree(&s);
+        s.announce = Some(("1:23 of 4:56".into(), true));
+        let b = tree(&s);
+        assert_eq!((value(&a, ANNOUNCE[0]).as_deref(), value(&a, ANNOUNCE[1])), (Some("1:23 of 4:56"), None));
+        assert_eq!((value(&b, ANNOUNCE[0]), value(&b, ANNOUNCE[1]).as_deref()), (None, Some("1:23 of 4:56")));
+        s.announce = None;
+        let c = tree(&s);
+        assert_eq!((value(&c, ANNOUNCE[0]), value(&c, ANNOUNCE[1])), (None, None), "said once, then gone");
+    }
+
     fn snap() -> Snapshot<'static> {
-        Snapshot { title: "photo.jpg (3 of 12)", picture: "photo.jpg, 3 of 12".into(), bounds: Rect::new(0.0, 0.0, 10.0, 10.0), info: None, help: None, grid: None, status: None }
+        Snapshot {
+            title: "photo.jpg (3 of 12)",
+            picture: "photo.jpg, 3 of 12".into(),
+            bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
+            info: None,
+            help: None,
+            grid: None,
+            status: None,
+            player: None,
+            video: false,
+            announce: None,
+        }
     }
 
     #[test]
