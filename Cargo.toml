@@ -3,7 +3,7 @@ name = "alias-view"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "aliasOS's picture viewer"
+description = "aliasOS's media viewer: pictures, video and music"
 publish = false
 
 [dependencies]

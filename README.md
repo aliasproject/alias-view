@@ -1,7 +1,7 @@
 # Alias View
 
-aliasOS's picture viewer, which also plays video and music (ALI-2358, to replace `mpv`). It
-replaces `imv` as the default for pictures. Rust, drawn on the CPU straight onto Wayland with no toolkit, in
+aliasOS's media viewer ("Media Viewer" in the launcher): pictures, and video and music
+(ALI-2358, to replace `mpv`). It replaces `imv` as the default for pictures. Rust, drawn on the CPU straight onto Wayland with no toolkit, in
 the style of [Gannet](../gannet), aliasOS's file manager.
 
     alias-view FILE...     # those pictures (or videos and songs), in that order
@@ -70,13 +70,13 @@ file that claims more is shown at screen size where its format allows that witho
 holding the whole picture (baseline JPEG, PNG that isn't interlaced); zooming in then enlarges the screen
 copy and says why, and copying offers only the file itself.
 
-Video: mp4, m4v, mkv, webm, mov, avi, flv, wmv, mpeg and mpg, ogv, ogm, 3gp, 3g2 and asf.
-Music: mp3, flac, ogg and oga, opus, m4a, aac, wav, wma, aiff and aif, mka, wv and ape, with
-the cover art the file holds. A video or song is known by its extension, and the desktop
-file (`packaging/com.aliasproject.view.desktop`) lists those extensions' MIME types, so
-"Open with" and `xdg-open` offer Alias View for them. Some of those types have other
-extensions too (.vob for MPEG, .qt for QuickTime, .f4v for MP4 and more); a file with one of
-those isn't played, but opened as a picture, which fails.
+Video: mp4, m4v, f4v, lrv and lrf, mkv, webm, mov, qt and moov, avi, divx and avf, flv,
+wmv, mpeg, mpg, mpe and vob, ogv, ogm, 3gp and 3gpp, 3g2, 3gp2 and 3gpp2, and asf. Music:
+mp3 and mpga, mp2, flac, ogg, oga, opus and spx, m4a and f4a, aac and adts, wav, wma, aiff
+and aif, mka, wv and wvp, ape, and 3ga, with the cover art the file holds. A video or song
+is known by its extension, and the desktop file (`packaging/com.aliasproject.view.desktop`)
+lists those extensions' MIME types, so "Open with" and `xdg-open` offer Alias View for
+them.
 They play in [alias-playback](https://github.com/aliasproject/alias-playback)'s GPU
 helper: libmpv in a bubblewrap jail (with Landlock and a seccomp filter), decoding on the
 graphics card where it can (NVDEC, VA-API or V4L2, else the CPU) and drawing into
