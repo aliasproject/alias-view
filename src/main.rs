@@ -15,6 +15,7 @@ mod clip;
 mod decode;
 mod exif;
 mod loader;
+mod mpris;
 mod pixels;
 mod player;
 mod render;
@@ -247,6 +248,10 @@ fn run(o: Opening) -> i32 {
     let mut folder: Option<Receiver<Vec<PathBuf>>> = None;
     let mut folder_of = o.folder_of;
     let mut a11y: Option<a11y::A11y> = None;
+    let mut mpris: Option<mpris::Mpris> = None;
+    let mut mpris_joining: Option<Receiver<Option<mpris::Mpris>>> = None;
+    let mut mpris_said = None;
+    let mut mpris_tried = false;
     let mut first_frame = true;
     let mut configured_at: Option<Instant> = None;
     // Recolours when aliasOS's theme changes. Started after the first frame, as nothing
@@ -287,8 +292,51 @@ fn run(o: Opening) -> i32 {
             app.set_files(files);
             folder = None;
         }
+        // The player follows the current file: once after input, and again after any media
+        // controller's requests, so both act on the file that's open and a Next opens the
+        // next file on this turn.
         if wl.state.configured {
             app.sync_media(&mut wl);
+        }
+        // MPRIS, from the first video or song on, when there's a session bus; joined on a
+        // thread, so a slow bus never holds up the window.
+        if !mpris_tried && app.media.is_some() {
+            mpris_tried = true;
+            mpris_joining = a11y::session_bus_exists().then(mpris::Mpris::spawn);
+        }
+        if let Some(rx) = &mpris_joining
+            && let Ok(joined) = rx.try_recv()
+        {
+            mpris = joined;
+            mpris_joining = None;
+        }
+        if let Some(m) = &mpris {
+            let reqs: Vec<_> = m.requests.try_iter().collect();
+            if !reqs.is_empty() {
+                for r in reqs {
+                    app.mpris_request(r);
+                }
+                if wl.state.configured {
+                    app.sync_media(&mut wl);
+                }
+            }
+        }
+        // Taken every turn, so a seek made before the bus joined isn't sent late.
+        let seeked = app.take_seeked();
+        if let Some(m) = &mpris {
+            if let Some(at) = seeked {
+                // Stored first, so a controller that reads Position on Seeked gets the new one.
+                m.set_position(at);
+                m.seeked(at);
+            }
+            // Built only when something it says changed, not on every wake.
+            let key = app.mpris_key();
+            if key != mpris_said {
+                m.update(app.mpris_now());
+                mpris_said = key;
+            } else if let Some(at) = app.mpris_position() {
+                m.set_position(at);
+            }
         }
         if let Some(a) = &a11y {
             let reqs: Vec<_> = a.actions.try_iter().collect();

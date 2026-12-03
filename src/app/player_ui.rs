@@ -606,6 +606,138 @@ impl App {
     }
 }
 
+impl App {
+    /// What MPRIS would be told, cheaply: when this is unchanged, so is what it says.
+    pub fn mpris_key(&self) -> Option<(u64, u8, i64, i64, bool, bool, u64)> {
+        let m = self.media.as_ref()?;
+        let phase = match m.phase() {
+            Phase::Opening if m.opening_paused() => 5,
+            Phase::Opening => 0,
+            Phase::Playing => 1,
+            Phase::Paused => 2,
+            Phase::Ended => 3,
+            Phase::Failed(_) => 4,
+        };
+        let (next, previous) = self.media_neighbours();
+        // The tags themselves, as they arrive one by one: each one is news.
+        let tags = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            m.meta.hash(&mut h);
+            h.finish()
+        };
+        Some((self.track, phase, (m.state.duration * 10.0) as i64, if m.state.muted { -1 } else { m.state.volume as i64 }, next.is_some(), previous.is_some(), tags))
+    }
+
+    /// The next and previous video or song in the list, going round, if any other. Kept
+    /// while the list and the place in it are the same, so a long folder isn't walked on
+    /// every wake.
+    fn media_neighbours(&self) -> (Option<usize>, Option<usize>) {
+        let key = (self.cur, self.files.len(), self.files.as_ptr() as usize);
+        if let Some((k, v)) = self.neighbours_cache.get()
+            && k == key
+        {
+            return v;
+        }
+        let v = self.find_media_neighbours();
+        self.neighbours_cache.set(Some((key, v)));
+        v
+    }
+
+    fn find_media_neighbours(&self) -> (Option<usize>, Option<usize>) {
+        let n = self.files.len();
+        let is_media = |i: usize| crate::player::kind_of(&self.files[i]).is_some();
+        let next = (1..n).map(|d| (self.cur + d) % n).find(|i| is_media(*i));
+        let previous = (1..n).map(|d| (self.cur + n - d) % n).find(|i| is_media(*i));
+        (next, previous)
+    }
+
+    /// Where playback is, for MPRIS's Position.
+    pub fn mpris_position(&self) -> Option<f64> {
+        let m = self.media.as_ref()?;
+        Some(if m.state.ended { m.state.duration } else { m.state.position })
+    }
+
+    /// Where the last seek went, for MPRIS's Seeked signal.
+    pub fn take_seeked(&mut self) -> Option<f64> {
+        self.media.as_mut()?.take_seeked()
+    }
+
+    /// What's playing, for MPRIS.
+    pub fn mpris_now(&self) -> crate::mpris::Now {
+        let Some(m) = &self.media else { return crate::mpris::Now { status: "Stopped", ..Default::default() } };
+        let (next, previous) = self.media_neighbours();
+        let status = match m.phase() {
+            // Opening plays once loaded, unless paused meanwhile.
+            Phase::Opening if m.opening_paused() => "Paused",
+            Phase::Playing | Phase::Opening => "Playing",
+            Phase::Failed(_) => "Stopped",
+            Phase::Paused | Phase::Ended => "Paused",
+        };
+        crate::mpris::Now {
+            status,
+            track: self.track,
+            path: Some(m.path.clone()),
+            title: Some(m.title()),
+            artist: m.meta.artist.clone(),
+            album: m.meta.album.clone(),
+            length: m.state.duration.max(0.0),
+            position: if m.state.ended { m.state.duration } else { m.state.position },
+            volume: if m.state.muted { 0.0 } else { m.state.volume },
+            can_go_next: next.is_some(),
+            can_go_previous: previous.is_some(),
+        }
+    }
+
+    /// A media controller (the bar, playerctl, the screensaver) asked for something. Next
+    /// and Previous go to the next video or song, past any pictures between.
+    pub fn mpris_request(&mut self, r: crate::mpris::Request) {
+        use crate::mpris::Request;
+        if r == Request::Quit {
+            self.quit = true;
+            return;
+        }
+        if self.media.is_none() {
+            return;
+        }
+        match r {
+            Request::PlayPause => self.toggle_media(),
+            Request::Play => {
+                if let Some(m) = &mut self.media {
+                    m.play();
+                }
+            }
+            Request::Pause => {
+                if let Some(m) = &mut self.media {
+                    m.pause();
+                }
+            }
+            Request::Next | Request::Previous => {
+                let (next, previous) = self.media_neighbours();
+                if let Some(i) = if r == Request::Next { next } else { previous } {
+                    self.go(i);
+                }
+            }
+            Request::SeekTo(s) => {
+                // Nothing to seek while it opens, so nothing to say either.
+                if let Some(m) = self.media.as_mut().filter(|m| m.heard) {
+                    m.seek_to(s);
+                    self.seek_said_at = Some(Instant::now() + motion::SEEK_ANNOUNCE);
+                }
+            }
+            Request::Volume(v) => {
+                let Some(m) = &mut self.media else { return };
+                m.set_volume(v);
+                let said = format!("Volume {:.0}%", m.state.volume);
+                self.say(said);
+            }
+            Request::Quit => {}
+        }
+        self.overlay_bar();
+        self.a11y_dirty = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,6 +752,17 @@ mod tests {
         assert!(!may_hide(Kind::Music, &Phase::Playing, None, None));
         assert!(!may_hide(Kind::Video, &Phase::Playing, Some(Control::Play), None));
         assert!(!may_hide(Kind::Video, &Phase::Playing, None, Some(Control::Position)));
+    }
+
+    #[test]
+    fn media_controllers_skip_pictures_and_go_round() {
+        let files: Vec<std::path::PathBuf> = ["a.mp4", "b.jpg", "c.flac", "d.png"].iter().map(|f| std::path::PathBuf::from(format!("/m/{f}"))).collect();
+        let mut app = App::new(files, 2, crate::theme::builtin(true), crate::loader::Loader::new(1), 1);
+        assert_eq!(app.media_neighbours(), (Some(0), Some(0)), "from the song, the video either way");
+        app.cur = 0;
+        assert_eq!(app.media_neighbours(), (Some(2), Some(2)));
+        app.files = vec!["/m/only.mp4".into(), "/m/x.jpg".into()];
+        assert_eq!(app.media_neighbours(), (None, None), "no other video or song");
     }
 
     /// A viewer with `name` open in the player, as the helper said it: playing, paused or

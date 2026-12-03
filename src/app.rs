@@ -51,6 +51,9 @@ pub struct Grid {
     pub scroll: i32,
 }
 
+/// The next and previous video or song, and the (place, list length, list) they're for.
+type NeighboursCache = ((usize, usize, usize), (Option<usize>, Option<usize>));
+
 pub struct App {
     pub files: Vec<PathBuf>,
     pub cur: usize,
@@ -116,6 +119,10 @@ pub struct App {
     resume: Option<(PathBuf, f64, bool)>,
     /// In full screen, as the compositor last said.
     fullscreen: bool,
+    /// Counts the videos and songs opened, so MPRIS sees each as a new track.
+    track: u64,
+    /// The next and previous video or song for MPRIS, by (place, list length, list).
+    neighbours_cache: std::cell::Cell<Option<NeighboursCache>>,
 }
 
 impl App {
@@ -171,6 +178,8 @@ impl App {
             toggle_fullscreen: false,
             resume: None,
             fullscreen: false,
+            track: 0,
+            neighbours_cache: std::cell::Cell::new(None),
         }
     }
 
@@ -286,7 +295,7 @@ impl App {
                     let mut m = Media::open(path, kind, player::gpu::open_node(wl.render_node_path().as_deref()), size, self.volume, self.muted);
                     // Paused before: paused from the start, so nothing plays before the seek.
                     if resume.is_some_and(|(_, play)| !play) {
-                        m.send(player::gpu::Command::Pause);
+                        m.pause();
                     }
                     m.resume = resume;
                     m
@@ -294,6 +303,7 @@ impl App {
                     Media::failed(path, kind, "this desktop can't show video from another process (it lacks linux-dmabuf or viewporter)".into())
                 });
                 self.controls = Controls { focus, ..Controls::default() };
+                self.track += 1;
                 self.seek_said_at = None;
                 let opening = format!("Opening {}", self.name());
                 self.say(opening);

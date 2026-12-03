@@ -92,6 +92,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "xkbcommon",
+ "zbus",
  "zune-core",
  "zune-jpegxl",
 ]
