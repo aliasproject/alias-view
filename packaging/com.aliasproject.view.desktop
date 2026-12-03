@@ -1,6 +1,7 @@
 # The MIME types are the formats Alias View opens: pictures, then video, then music. It
 # picks a video or song by its file extension (VIDEO and MUSIC in src/player/mod.rs), so
-# every type here is one of those extensions' shared-mime-info types or an alias of one.
+# every type here is a shared-mime-info type (or an alias of one) that files with those
+# extensions are given, by name or, for the Ogg codecs, by their contents.
 [Desktop Entry]
 Type=Application
 Name=Picture Viewer
@@ -13,4 +14,4 @@ Categories=Graphics;Viewer;
 StartupNotify=false
 Keywords=alias-view;Alias View;picture;photo;image;viewer;
 StartupWMClass=com.aliasproject.view
-MimeType=image/jpeg;image/pjpeg;image/png;image/apng;image/gif;image/webp;image/bmp;image/x-bmp;image/x-ms-bmp;image/tiff;image/vnd.microsoft.icon;image/x-icon;image/avif;image/heic;image/heif;image/heic-sequence;image/heif-sequence;image/jxl;image/svg+xml;image/svg+xml-compressed;video/mp4;video/x-m4v;video/matroska;video/x-matroska;video/webm;video/quicktime;video/vnd.avi;video/x-msvideo;video/avi;video/x-flv;video/x-ms-wmv;video/mpeg;video/ogg;video/x-ogm+ogg;video/x-theora+ogg;video/3gpp;video/3gpp2;application/vnd.ms-asf;video/x-ms-asf;audio/mpeg;audio/mp3;audio/x-mp3;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/x-flac+ogg;audio/x-opus+ogg;audio/mp4;audio/x-m4a;audio/aac;audio/x-aac;audio/vnd.wave;audio/wav;audio/x-wav;audio/x-ms-wma;audio/x-aiff;audio/matroska;audio/x-matroska;audio/x-wavpack;audio/x-ape;
+MimeType=image/jpeg;image/pjpeg;image/png;image/apng;image/gif;image/webp;image/bmp;image/x-bmp;image/x-ms-bmp;image/tiff;image/vnd.microsoft.icon;image/x-icon;image/avif;image/heic;image/heif;image/heic-sequence;image/heif-sequence;image/jxl;image/svg+xml;image/svg+xml-compressed;video/mp4;video/x-m4v;video/matroska;video/x-matroska;video/webm;video/quicktime;video/vnd.avi;video/x-msvideo;video/avi;video/x-flv;video/x-ms-wmv;video/mpeg;video/ogg;video/x-ogm+ogg;video/x-theora+ogg;video/3gpp;video/3gpp2;application/vnd.ms-asf;video/x-ms-asf;audio/mpeg;audio/mp3;audio/x-mp3;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/x-flac+ogg;audio/x-opus+ogg;audio/x-speex+ogg;audio/mp4;audio/x-m4a;audio/aac;audio/x-aac;audio/vnd.wave;audio/wav;audio/x-wav;audio/x-ms-wma;audio/x-aiff;audio/matroska;audio/x-matroska;audio/x-wavpack;audio/x-ape;
