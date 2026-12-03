@@ -29,9 +29,8 @@ xkbcommon = { version = "0.9.0", default-features = false }
 swash = "0.2.10"
 rustix = { version = "1.1.6", features = ["fs", "event", "time", "pipe", "process"] }
 # Video and music: libmpv in a jailed helper that draws on the graphics card and hands its
-# frames over as dmabufs (ALI-2358). On the branch of alias-playback PR #3 (stacked on #2)
-# until those merge; then this moves to main.
-alias-playback = { git = "https://github.com/aliasproject/alias-playback", branch = "ali-2358-gpu-media" }
+# frames over as dmabufs (ALI-2358).
+alias-playback = { git = "https://github.com/aliasproject/alias-playback", branch = "main" }
 
 [profile.release]
 opt-level = 3
