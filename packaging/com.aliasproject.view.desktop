@@ -1,7 +1,9 @@
 # The MIME types are the formats Alias View opens: pictures, then video, then music. It
 # picks a video or song by its file extension (VIDEO and MUSIC in src/player/mod.rs), so
 # every type here is a shared-mime-info type (or an alias of one) that files with those
-# extensions are given, by name or, for the Ogg codecs, by their contents.
+# extensions are given, by name or, for the Ogg codecs, by their contents. A few names
+# these types also cover aren't played: .ass (subtitles, though audio/aac claims it),
+# .qtvr (QuickTime VR) and the NNN.vdr pattern (video/mpeg).
 [Desktop Entry]
 Type=Application
 Name=Media Viewer

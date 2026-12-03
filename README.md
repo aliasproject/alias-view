@@ -1,8 +1,9 @@
 # Alias View
 
 aliasOS's media viewer ("Media Viewer" in the launcher): pictures, and video and music
-(ALI-2358, to replace `mpv`). It replaces `imv` as the default for pictures. Rust, drawn on the CPU straight onto Wayland with no toolkit, in
-the style of [Gannet](../gannet), aliasOS's file manager.
+(ALI-2358, to replace `mpv`). It replaces `imv` as the default for pictures. Rust, drawn
+on the CPU straight onto Wayland with no toolkit, in the style of [Gannet](../gannet),
+aliasOS's file manager.
 
     alias-view FILE...     # those pictures (or videos and songs), in that order
     alias-view FILE        # that picture, then the rest of its folder
@@ -75,8 +76,8 @@ wmv, mpeg, mpg, mpe and vob, ogv, ogm, 3gp and 3gpp, 3g2, 3gp2 and 3gpp2, and as
 mp3 and mpga, mp2, flac, ogg, oga, opus and spx, m4a and f4a, aac and adts, wav, wma, aiff
 and aif, mka, wv and wvp, ape, and 3ga, with the cover art the file holds. A video or song
 is known by its extension, and the desktop file (`packaging/com.aliasproject.view.desktop`)
-lists those extensions' MIME types, so "Open with" and `xdg-open` offer Alias View for
-them.
+lists those extensions' MIME types, so "Open with" offers Alias View for them and
+`xdg-open` can use it once it's set as the default.
 They play in [alias-playback](https://github.com/aliasproject/alias-playback)'s GPU
 helper: libmpv in a bubblewrap jail (with Landlock and a seccomp filter), decoding on the
 graphics card where it can (NVDEC, VA-API or V4L2, else the CPU) and drawing into
