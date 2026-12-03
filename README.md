@@ -74,7 +74,9 @@ Video: mp4, m4v, mkv, webm, mov, avi, flv, wmv, mpeg and mpg, ogv, ogm, 3gp, 3g2
 Music: mp3, flac, ogg and oga, opus, m4a, aac, wav, wma, aiff and aif, mka, wv and ape, with
 the cover art the file holds. A video or song is known by its extension, and the desktop
 file (`packaging/com.aliasproject.view.desktop`) lists those extensions' MIME types, so
-"Open with" and `xdg-open` offer Alias View for them.
+"Open with" and `xdg-open` offer Alias View for them. Some of those types have other
+extensions too (.vob for MPEG, .qt for QuickTime, .f4v for MP4 and more); a file with one of
+those isn't played, but opened as a picture, which fails.
 They play in [alias-playback](https://github.com/aliasproject/alias-playback)'s GPU
 helper: libmpv in a bubblewrap jail (with Landlock and a seccomp filter), decoding on the
 graphics card where it can (NVDEC, VA-API or V4L2, else the CPU) and drawing into
