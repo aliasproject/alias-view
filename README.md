@@ -70,8 +70,11 @@ file that claims more is shown at screen size where its format allows that witho
 holding the whole picture (baseline JPEG, PNG that isn't interlaced); zooming in then enlarges the screen
 copy and says why, and copying offers only the file itself.
 
-Video: mp4, m4v, mkv, webm, mov, avi, flv, wmv, mpeg, ogv, 3gp and asf. Music: mp3, flac,
-ogg, opus, m4a, aac, wav, wma, aiff, mka, wv and ape, with the cover art the file holds.
+Video: mp4, m4v, mkv, webm, mov, avi, flv, wmv, mpeg and mpg, ogv, ogm, 3gp, 3g2 and asf.
+Music: mp3, flac, ogg and oga, opus, m4a, aac, wav, wma, aiff and aif, mka, wv and ape, with
+the cover art the file holds. A video or song is known by its extension, and the desktop
+file (`packaging/com.aliasproject.view.desktop`) lists those extensions' MIME types, so
+"Open with" and `xdg-open` offer Alias View for them.
 They play in [alias-playback](https://github.com/aliasproject/alias-playback)'s GPU
 helper: libmpv in a bubblewrap jail (with Landlock and a seccomp filter), decoding on the
 graphics card where it can (NVDEC, VA-API or V4L2, else the CPU) and drawing into
