@@ -75,6 +75,8 @@ pub struct App {
     text: Option<Text>,
     font_tried: bool,
     pointer: (f64, f64),
+    /// Whether the pointer is over the window, as far as its last event said.
+    pointer_in: bool,
     drag: Option<(f64, f64)>,
     pub playing: bool,
     pub anim_due: Option<Instant>,
@@ -149,6 +151,7 @@ impl App {
             text: None,
             font_tried: false,
             pointer: (0.0, 0.0),
+            pointer_in: false,
             drag: None,
             playing: true,
             anim_due: None,
@@ -705,10 +708,23 @@ impl App {
 
     // Input.
 
+    /// Takes the pointer's place over the window, and says whether it moved. Hyprland
+    /// sends the pointer's place again, unmoved, when what's under it changes: the bar
+    /// hiding, or the pointer itself hiding. Taken as motion, that brought both straight
+    /// back, so a playing video never lost them. Coming back over the window counts as a
+    /// move even at the same place.
+    pub(super) fn pointer_moved(&mut self, x: f64, y: f64) -> bool {
+        let moved = !self.pointer_in || (x, y) != self.pointer;
+        (self.pointer, self.pointer_in) = ((x, y), true);
+        moved
+    }
+
     pub fn input(&mut self, wl: &mut Wl, ev: Input) {
         if self.media.is_some() && self.grid.is_none() {
-            if let Input::Move { x, y } = ev {
-                self.pointer = (x * self.scale, y * self.scale);
+            match ev {
+                Input::Move { x, y } if !self.pointer_moved(x * self.scale, y * self.scale) => return,
+                Input::Leave => self.pointer_in = false,
+                _ => {}
             }
             if self.media_pointer(wl, &ev) {
                 return;

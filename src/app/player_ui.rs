@@ -780,6 +780,22 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_coming_again_to_the_same_place_is_not_motion() {
+        let t = Instant::now();
+        let mut a = playing("clip.mp4", false, false);
+        assert!(a.pointer_moved(100.0, 80.0), "coming over the window counts");
+        a.poke_controls(t);
+        a.expire_controls(t + motion::CONTROLS_HIDE);
+        assert!(a.pointer_hidden(), "hidden with the bar");
+        // Hyprland repeats the place when the bar or the pointer hides.
+        assert!(!a.pointer_moved(100.0, 80.0), "the same place again isn't a move");
+        assert!(a.pointer_hidden(), "so both stay hidden");
+        assert!(a.pointer_moved(101.0, 80.0), "a real move is");
+        a.pointer_in = false;
+        assert!(a.pointer_moved(101.0, 80.0), "back over the window counts, even at the same place");
+    }
+
+    #[test]
     fn the_pointer_hides_with_the_bar_while_a_video_plays_and_motion_brings_it_back() {
         let t = Instant::now();
         let mut a = playing("clip.mp4", false, false);
