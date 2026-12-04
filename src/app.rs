@@ -713,18 +713,32 @@ impl App {
     /// hiding, or the pointer itself hiding. Taken as motion, that brought both straight
     /// back, so a playing video never lost them. Coming back over the window counts as a
     /// move even at the same place.
-    pub(super) fn pointer_moved(&mut self, x: f64, y: f64) -> bool {
-        let moved = !self.pointer_in || (x, y) != self.pointer;
-        (self.pointer, self.pointer_in) = ((x, y), true);
-        moved
+    ///
+    /// Kept for every view, so a pointer that left over the grid still counts as coming
+    /// back once a video shows again. Events that aren't the pointer's count as moved.
+    pub(super) fn pointer_moved(&mut self, ev: &Input) -> bool {
+        match *ev {
+            Input::Move { x, y } => {
+                let p = (x * self.scale, y * self.scale);
+                let moved = !self.pointer_in || p != self.pointer;
+                (self.pointer, self.pointer_in) = (p, true);
+                moved
+            }
+            Input::Leave => {
+                self.pointer_in = false;
+                true
+            }
+            _ => true,
+        }
     }
 
     pub fn input(&mut self, wl: &mut Wl, ev: Input) {
+        let moved = self.pointer_moved(&ev);
         if self.media.is_some() && self.grid.is_none() {
-            match ev {
-                Input::Move { x, y } if !self.pointer_moved(x * self.scale, y * self.scale) => return,
-                Input::Leave => self.pointer_in = false,
-                _ => {}
+            if !moved {
+                // Not motion, but the bar may have come or gone under the pointer.
+                self.refresh_hover();
+                return;
             }
             if self.media_pointer(wl, &ev) {
                 return;

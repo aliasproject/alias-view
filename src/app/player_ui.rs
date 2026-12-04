@@ -343,6 +343,17 @@ impl App {
         self.a11y_dirty = true;
     }
 
+    /// Highlights the control under the pointer, if the bar is shown, without counting as
+    /// motion: for when the bar came or went while the pointer stayed put.
+    pub(super) fn refresh_hover(&mut self) {
+        let (x, y) = (self.pointer.0 as i32, self.pointer.1 as i32);
+        let hover = if self.controls.shown { self.bar_layout().and_then(|l| l.hit(x, y)) } else { None };
+        if hover != self.controls.hover {
+            self.controls.hover = hover;
+            self.overlay_bar();
+        }
+    }
+
     /// The pointer, over a video or song. True if it was the player's.
     pub(super) fn media_pointer(&mut self, wl: &mut Wl, ev: &Input) -> bool {
         if self.media.is_none() || self.grid.is_some() {
@@ -783,16 +794,20 @@ mod tests {
     fn the_pointer_coming_again_to_the_same_place_is_not_motion() {
         let t = Instant::now();
         let mut a = playing("clip.mp4", false, false);
-        assert!(a.pointer_moved(100.0, 80.0), "coming over the window counts");
+        a.scale = 2.0;
+        let at = |x, y| Input::Move { x, y };
+        assert!(a.pointer_moved(&at(50.0, 40.0)), "coming over the window counts");
+        assert_eq!(a.pointer, (100.0, 80.0), "kept in buffer pixels");
         a.poke_controls(t);
         a.expire_controls(t + motion::CONTROLS_HIDE);
         assert!(a.pointer_hidden(), "hidden with the bar");
         // Hyprland repeats the place when the bar or the pointer hides.
-        assert!(!a.pointer_moved(100.0, 80.0), "the same place again isn't a move");
-        assert!(a.pointer_hidden(), "so both stay hidden");
-        assert!(a.pointer_moved(101.0, 80.0), "a real move is");
-        a.pointer_in = false;
-        assert!(a.pointer_moved(101.0, 80.0), "back over the window counts, even at the same place");
+        assert!(!a.pointer_moved(&at(50.0, 40.0)), "the same place again isn't a move");
+        a.refresh_hover();
+        assert!(a.pointer_hidden() && !a.controls.shown, "so both stay hidden");
+        assert!(a.pointer_moved(&at(50.5, 40.0)), "a real move is");
+        assert!(a.pointer_moved(&Input::Leave));
+        assert!(a.pointer_moved(&at(50.5, 40.0)), "back over the window counts, even at the same place");
     }
 
     #[test]
