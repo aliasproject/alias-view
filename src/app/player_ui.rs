@@ -54,13 +54,23 @@ impl App {
 
     /// Something happened: show the bar, and hide it `controls-hide` later if it may.
     pub(super) fn poke_controls(&mut self, now: Instant) {
-        let Some(m) = &self.media else { return };
-        let may = may_hide(m.kind, &m.phase(), &self.controls);
+        if self.media.is_none() {
+            return;
+        }
         if !self.controls.shown {
             self.controls.shown = true;
+            // A key can show it under a pointer that hasn't moved since the bar hid.
+            self.controls.on_bar = self.bar_under_pointer();
             self.overlay_all();
         }
+        let may = self.media.as_ref().is_some_and(|m| may_hide(m.kind, &m.phase(), &self.controls));
         self.controls.hide_at = may.then(|| now + motion::CONTROLS_HIDE);
+    }
+
+    /// Whether the pointer is in the window, where the bar is or would be shown.
+    fn bar_under_pointer(&mut self) -> bool {
+        let (x, y) = (self.pointer.0 as i32, self.pointer.1 as i32);
+        self.pointer_in && self.bar_layout().is_some_and(|l| l.bar.contains(x, y))
     }
 
     /// The bar's time to hide came: hides it if it still may.
@@ -346,8 +356,9 @@ impl App {
         self.a11y_dirty = true;
     }
 
-    /// Highlights the control under the pointer, if the bar is shown, without counting as
-    /// motion: for when the bar came or went while the pointer stayed put.
+    /// Highlights the control under the pointer and notes whether it rests on the bar, if the
+    /// bar is shown, without counting as motion: for when the bar came, went or moved while the
+    /// pointer stayed put. Coming onto or off the bar stops or restarts the time to hide.
     pub(super) fn refresh_hover(&mut self) {
         let (x, y) = (self.pointer.0 as i32, self.pointer.1 as i32);
         // Outside the window, the last place it was isn't where it is.
@@ -358,7 +369,7 @@ impl App {
             self.overlay_bar();
         }
         // The bar can move from under a still pointer, or come under it: a resize, new media.
-        let on_bar = self.controls.shown && l.is_some_and(|l| l.bar.contains(x, y));
+        let on_bar = self.controls.shown && self.bar_under_pointer();
         self.set_on_bar(on_bar, Instant::now());
     }
 
@@ -432,10 +443,10 @@ impl App {
     fn pointer_motion(&mut self, now: Instant) {
         let (x, y) = (self.pointer.0 as i32, self.pointer.1 as i32);
         let was_shown = self.controls.shown;
-        let l = self.bar_layout();
         // Before the poke, so a pointer on the bar keeps it from timing out.
-        self.controls.on_bar = l.is_some_and(|l| l.bar.contains(x, y));
+        self.controls.on_bar = self.bar_under_pointer();
         self.poke_controls(now);
+        let l = self.bar_layout();
         if let (Some(c), Some(l)) = (self.controls.drag, l) {
             self.slide(c, l, x);
         }
@@ -921,6 +932,37 @@ mod tests {
         a.pointer_left(Instant::now());
         a.refresh_hover();
         assert!(!a.controls.on_bar, "not on the bar from outside the window");
+    }
+
+    #[test]
+    fn a_key_showing_the_bar_under_a_still_pointer_keeps_it() {
+        let t = Instant::now();
+        let mut a = playing("clip.mp4", false, false);
+        // Rest on the video, 10 px above the bar, and let both hide.
+        let bar = a.bar_layout().expect("a bar").bar;
+        assert!(a.pointer_moved(&Input::Move { x: (bar.x + bar.w / 2) as f64, y: (bar.y - 10) as f64 }));
+        a.pointer_motion(t);
+        a.expire_controls(t + motion::CONTROLS_HIDE);
+        assert!(!a.controls.shown && a.pointer_hidden());
+        // Shorter: the hidden bar's place comes under the still pointer.
+        a.resize(400, 280, 1.0);
+        assert!(!a.controls.shown && !a.controls.on_bar, "still hidden, so not on it");
+        // A key shows it, as Space or an arrow does.
+        a.poke_controls(t + motion::CONTROLS_HIDE * 2);
+        assert!(a.controls.shown && a.controls.on_bar && a.controls.hide_at.is_none(), "shown under the pointer, it stays");
+    }
+
+    #[test]
+    fn a_new_scale_keeps_the_pointer_where_it_is() {
+        let t = Instant::now();
+        let mut a = playing("clip.mp4", false, false);
+        let bar = a.bar_layout().expect("a bar").bar;
+        assert!(a.pointer_moved(&Input::Move { x: (bar.x + bar.w - 4) as f64, y: (bar.y + bar.h - 2) as f64 }));
+        a.pointer_motion(t);
+        assert!(a.controls.on_bar);
+        // To a monitor at scale 2: the same surface, twice the buffer pixels.
+        a.resize(800, 600, 2.0);
+        assert!(a.controls.on_bar && a.controls.hide_at.is_none(), "still on the bar at the new scale");
     }
 
     #[test]

@@ -236,6 +236,11 @@ impl App {
 
     pub fn resize(&mut self, w: u32, h: u32, scale: f64) {
         let changed = (w, h) != self.win || (scale - self.scale).abs() > 1e-9;
+        // The pointer is kept in buffer pixels: the same place at the new scale.
+        if self.scale > 0.0 && (scale - self.scale).abs() > 1e-9 {
+            let k = scale / self.scale;
+            self.pointer = (self.pointer.0 * k, self.pointer.1 * k);
+        }
         self.win = (w.max(1), h.max(1));
         self.scale = scale;
         self.frame.resize(self.win.0 as usize * self.win.1 as usize, 0);
