@@ -256,6 +256,8 @@ impl App {
         }
         if changed {
             self.overlay_all();
+            // The bar moved; the pointer may be on it now, or no longer.
+            self.refresh_hover();
         }
         let size = self.media.as_ref().map(|m| m.kind).map(|k| self.media_box(k));
         if let (Some(m), Some(b)) = (&mut self.media, size) {
@@ -305,12 +307,11 @@ impl App {
                 } else {
                     Media::failed(path, kind, "this desktop can't show video from another process (it lacks linux-dmabuf or viewporter)".into())
                 });
-                self.controls = Controls { focus, ..Controls::default() };
                 self.track += 1;
                 self.seek_said_at = None;
                 let opening = format!("Opening {}", self.name());
                 self.say(opening);
-                self.poke_controls(Instant::now());
+                self.reset_controls(focus, Instant::now());
                 self.after_media_news(None);
                 self.all();
                 self.a11y_dirty = true;

@@ -350,22 +350,31 @@ impl App {
     /// motion: for when the bar came or went while the pointer stayed put.
     pub(super) fn refresh_hover(&mut self) {
         let (x, y) = (self.pointer.0 as i32, self.pointer.1 as i32);
-        let l = self.bar_layout();
+        // Outside the window, the last place it was isn't where it is.
+        let l = self.bar_layout().filter(|_| self.pointer_in);
         let hover = if self.controls.shown { l.and_then(|l| l.hit(x, y)) } else { None };
         if hover != self.controls.hover {
             self.controls.hover = hover;
             self.overlay_bar();
         }
-        // The bar can move from under a still pointer, as when the window resizes.
+        // The bar can move from under a still pointer, or come under it: a resize, new media.
         let on_bar = self.controls.shown && l.is_some_and(|l| l.bar.contains(x, y));
         self.set_on_bar(on_bar, Instant::now());
     }
 
-    /// Whether the pointer rests on the bar. Coming off it starts the time to hide again.
+    /// Whether the pointer rests on the bar. Coming onto it stops the time to hide; coming off
+    /// it starts it again.
     pub(super) fn set_on_bar(&mut self, on_bar: bool, now: Instant) {
-        if std::mem::replace(&mut self.controls.on_bar, on_bar) && !on_bar && self.controls.shown {
+        if std::mem::replace(&mut self.controls.on_bar, on_bar) != on_bar && self.controls.shown {
             self.poke_controls(now);
         }
+    }
+
+    /// New media opened: a fresh bar, keeping the keyboard focus, and the pointer's place on it.
+    pub(super) fn reset_controls(&mut self, focus: Option<Control>, now: Instant) {
+        self.controls = Controls { focus, ..Controls::default() };
+        self.poke_controls(now);
+        self.refresh_hover();
     }
 
     /// The pointer, over a video or song. True if it was the player's.
@@ -849,7 +858,8 @@ mod tests {
         // In surface pixels, as the compositor sends them: the bar's middle, and the video above.
         let cx = (bar.x + bar.w / 2) as f64 / 2.0;
         let on = || Input::Move { x: cx, y: (bar.y + bar.h / 2) as f64 / 2.0 };
-        let off = || Input::Move { x: cx, y: (bar.y / 2) as f64 / 2.0 };
+        // Just above the bar's top edge.
+        let off = || Input::Move { x: cx, y: (bar.y - 1) as f64 / 2.0 };
         let feed = |a: &mut App, ev: Input, now: Instant| {
             assert!(a.pointer_moved(&ev), "{ev:?} is motion");
             match ev {
@@ -881,6 +891,36 @@ mod tests {
         assert!(!a.controls.on_bar && a.controls.hide_at.is_some(), "leaving starts the time to hide");
         a.expire_controls(t4 + motion::CONTROLS_HIDE);
         assert!(!a.controls.shown, "so the bar still hides once the pointer has gone");
+    }
+
+    #[test]
+    fn the_bar_stays_under_a_resting_pointer_when_new_media_opens_or_the_window_resizes() {
+        let t = Instant::now();
+        let mut a = playing("clip.mp4", false, false);
+        let bar = a.bar_layout().expect("a bar").bar;
+        let on_bar = Input::Move { x: (bar.x + bar.w / 2) as f64, y: (bar.y + bar.h / 2) as f64 };
+        assert!(a.pointer_moved(&on_bar));
+        a.pointer_motion(t);
+        assert!(a.controls.on_bar);
+        // As sync_media does for the next video, opened with Next or a key.
+        a.reset_controls(None, t);
+        assert!(a.controls.on_bar && a.controls.hide_at.is_none(), "the pointer is still on the new bar");
+        a.expire_controls(t + motion::CONTROLS_HIDE * 2);
+        assert!(a.controls.shown, "so it stays");
+        // Taller: the bar moves down from under the still pointer.
+        a.resize(400, 600, 1.0);
+        assert!(!a.controls.on_bar && a.controls.hide_at.is_some(), "off the bar after the resize");
+        a.expire_controls(Instant::now() + motion::CONTROLS_HIDE);
+        assert!(!a.controls.shown && a.pointer_hidden(), "so it hides");
+        // Back: the bar comes under the pointer again; shown on motion, it then stays.
+        a.resize(400, 300, 1.0);
+        a.pointer_motion(Instant::now());
+        assert!(a.controls.on_bar && a.controls.hide_at.is_none());
+        // Gone from the window: its last place doesn't count.
+        assert!(a.pointer_moved(&Input::Leave));
+        a.pointer_left(Instant::now());
+        a.refresh_hover();
+        assert!(!a.controls.on_bar, "not on the bar from outside the window");
     }
 
     #[test]

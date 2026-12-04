@@ -383,7 +383,7 @@ pub mod motion {
     /// After the theme folder changes, how long the viewer waits before reading it, so a theme swap is read once it's whole (src/main.rs).
     pub const THEME_SETTLE: Duration = Duration::from_millis(15);
 
-    /// While a video plays, how long the control bar stays after the pointer last moved or a key was pressed. Paused, ended, loading, failed, music, or a keyboard focus inside the bar: it stays. The mouse pointer hides and comes back with it.
+    /// While a video plays, how long the control bar stays after the pointer last moved or a key was pressed. Paused, ended, loading, failed, music, a keyboard focus inside the bar, or the pointer resting on the bar: it stays. The mouse pointer hides and comes back with it.
     pub const CONTROLS_HIDE: Duration = Duration::from_millis(2000);
 
     /// How far Left and Right (or a click on the seek bar's keyboard focus) move in a video.
