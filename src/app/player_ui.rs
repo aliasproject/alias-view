@@ -67,7 +67,7 @@ impl App {
         self.controls.hide_at = may.then(|| now + motion::CONTROLS_HIDE);
     }
 
-    /// Whether the pointer is in the window, where the bar is or would be shown.
+    /// Whether the pointer is in the window and over the bar's place, shown or not.
     fn bar_under_pointer(&mut self) -> bool {
         let (x, y) = (self.pointer.0 as i32, self.pointer.1 as i32);
         self.pointer_in && self.bar_layout().is_some_and(|l| l.bar.contains(x, y))
