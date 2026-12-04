@@ -236,6 +236,11 @@ impl App {
 
     pub fn resize(&mut self, w: u32, h: u32, scale: f64) {
         let changed = (w, h) != self.win || (scale - self.scale).abs() > 1e-9;
+        // The pointer is kept in buffer pixels: the same place at the new scale.
+        if self.scale > 0.0 && (scale - self.scale).abs() > 1e-9 {
+            let k = scale / self.scale;
+            self.pointer = (self.pointer.0 * k, self.pointer.1 * k);
+        }
         self.win = (w.max(1), h.max(1));
         self.scale = scale;
         self.frame.resize(self.win.0 as usize * self.win.1 as usize, 0);
@@ -256,6 +261,8 @@ impl App {
         }
         if changed {
             self.overlay_all();
+            // The bar moved; the pointer may be on it now, or no longer.
+            self.refresh_hover();
         }
         let size = self.media.as_ref().map(|m| m.kind).map(|k| self.media_box(k));
         if let (Some(m), Some(b)) = (&mut self.media, size) {
@@ -305,12 +312,11 @@ impl App {
                 } else {
                     Media::failed(path, kind, "this desktop can't show video from another process (it lacks linux-dmabuf or viewporter)".into())
                 });
-                self.controls = Controls { focus, ..Controls::default() };
                 self.track += 1;
                 self.seek_said_at = None;
                 let opening = format!("Opening {}", self.name());
                 self.say(opening);
-                self.poke_controls(Instant::now());
+                self.reset_controls(focus, Instant::now());
                 self.after_media_news(None);
                 self.all();
                 self.a11y_dirty = true;
