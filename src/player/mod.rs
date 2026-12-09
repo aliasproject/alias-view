@@ -145,10 +145,13 @@ impl Media {
         Media::open(path, kind, Err(why), (1, 1), 100.0, false)
     }
 
-    /// The screen should stay awake: a video is playing, as with mpv. A song or a paused,
-    /// ended or opening video lets the screensaver and the lock come as usual.
+    /// The screen should stay awake: a video is playing, as with mpv. A song, a video file
+    /// with no picture (an audio-only .mp4, say), or a video that's paused, ended, opening or
+    /// failed lets the screensaver and the lock come as usual. Read from the fields, not
+    /// `phase()`, which would copy an error's text on every wake.
     pub fn keeps_screen_awake(&self) -> bool {
-        keeps_screen_awake(self.kind, &self.phase())
+        let playing = self.error.is_none() && self.heard && !self.state.ended && !self.state.paused;
+        keeps_screen_awake(self.kind, playing, self.has_picture)
     }
 
     pub fn phase(&self) -> Phase {
@@ -434,25 +437,24 @@ pub fn clock(seconds: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
-fn keeps_screen_awake(kind: Kind, phase: &Phase) -> bool {
-    kind == Kind::Video && *phase == Phase::Playing
+fn keeps_screen_awake(kind: Kind, playing: bool, has_picture: Option<bool>) -> bool {
+    // `None`: the first frame hasn't come yet, which is still a video.
+    kind == Kind::Video && playing && has_picture != Some(false)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn only_a_playing_video_keeps_the_screen_awake() {
-        use super::{Kind, Phase, keeps_screen_awake};
-        assert!(keeps_screen_awake(Kind::Video, &Phase::Playing));
-        for phase in [Phase::Opening, Phase::Paused, Phase::Ended, Phase::Failed("no".into())] {
-            assert!(!keeps_screen_awake(Kind::Video, &phase), "a video {phase:?} lets the screen idle");
-        }
-        for phase in [Phase::Opening, Phase::Playing, Phase::Paused, Phase::Ended] {
-            assert!(!keeps_screen_awake(Kind::Music, &phase), "a song {phase:?} lets the screen idle");
-        }
+        assert!(keeps_screen_awake(Kind::Video, true, Some(true)));
+        assert!(keeps_screen_awake(Kind::Video, true, None), "before the first frame it's still a video");
+        assert!(!keeps_screen_awake(Kind::Video, false, Some(true)), "a paused, ended, opening or failed video lets the screen idle");
+        assert!(!keeps_screen_awake(Kind::Video, true, Some(false)), "an audio-only video file lets the screen idle");
+        assert!(!keeps_screen_awake(Kind::Music, true, Some(true)), "a song with cover art lets the screen idle");
+        assert!(!keeps_screen_awake(Kind::Music, true, None));
     }
-
-    use super::*;
 
     #[test]
     fn files_are_told_apart_by_name() {
