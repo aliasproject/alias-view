@@ -170,7 +170,7 @@ Each is here for one job, and the crate itself has no unsafe code
 
 | Crate | Why |
 | --- | --- |
-| `wayland-client`, `wayland-protocols` | The window: xdg-shell, viewporter, fractional scale, cursor shape, xdg-decoration, xdg-output for the screen size, pointer gestures for pinch |
+| `wayland-client`, `wayland-protocols` | The window: xdg-shell, viewporter, fractional scale, cursor shape, xdg-decoration, xdg-output for the screen size, pointer gestures for pinch, idle-inhibit so a playing video keeps the screen awake |
 | `xkbcommon` | Keymaps, through the system's libxkbcommon, as Gannet does |
 | `rustix` | memfd, poll, eventfd, timerfd and clocks, without unsafe code |
 | `bytemuck` | Pixels as bytes, for writing `wl_shm` buffers with `pwrite` and for the helper's pipe, without unsafe code |
