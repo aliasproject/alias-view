@@ -33,7 +33,7 @@ rustix = { version = "1.1.6", features = ["fs", "event", "time", "pipe", "proces
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 # Video and music: libmpv in a jailed helper that draws on the graphics card and hands its
 # frames over as dmabufs (ALI-2358).
-alias-playback = { git = "https://github.com/aliasproject/alias-playback", branch = "main" }
+alias-playback = { git = "https://github.com/aliasproject/alias-playback", tag = "v0.1.0" }
 
 [profile.release]
 opt-level = 3
