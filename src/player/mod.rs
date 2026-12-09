@@ -145,6 +145,12 @@ impl Media {
         Media::open(path, kind, Err(why), (1, 1), 100.0, false)
     }
 
+    /// The screen should stay awake: a video is playing, as with mpv. A song or a paused,
+    /// ended or opening video lets the screensaver and the lock come as usual.
+    pub fn keeps_screen_awake(&self) -> bool {
+        keeps_screen_awake(self.kind, &self.phase())
+    }
+
     pub fn phase(&self) -> Phase {
         if let Some(e) = &self.error {
             Phase::Failed(e.clone())
@@ -428,8 +434,24 @@ pub fn clock(seconds: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
+fn keeps_screen_awake(kind: Kind, phase: &Phase) -> bool {
+    kind == Kind::Video && *phase == Phase::Playing
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_playing_video_keeps_the_screen_awake() {
+        use super::{Kind, Phase, keeps_screen_awake};
+        assert!(keeps_screen_awake(Kind::Video, &Phase::Playing));
+        for phase in [Phase::Opening, Phase::Paused, Phase::Ended, Phase::Failed("no".into())] {
+            assert!(!keeps_screen_awake(Kind::Video, &phase), "a video {phase:?} lets the screen idle");
+        }
+        for phase in [Phase::Opening, Phase::Playing, Phase::Paused, Phase::Ended] {
+            assert!(!keeps_screen_awake(Kind::Music, &phase), "a song {phase:?} lets the screen idle");
+        }
+    }
+
     use super::*;
 
     #[test]

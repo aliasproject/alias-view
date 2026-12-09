@@ -26,6 +26,7 @@ use wayland_client::protocol::{
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
 use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1 as cursor_dev, wp_cursor_shape_manager_v1 as cursor_mgr};
 use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1 as frac_mgr, wp_fractional_scale_v1 as frac};
+use wayland_protocols::wp::idle_inhibit::zv1::client::{zwp_idle_inhibit_manager_v1 as idle_mgr, zwp_idle_inhibitor_v1 as idle};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1 as dmabuf_params, zwp_linux_dmabuf_feedback_v1 as dmabuf_feedback, zwp_linux_dmabuf_v1 as dmabuf};
 use wayland_protocols::wp::pointer_gestures::zv1::client::{zwp_pointer_gesture_pinch_v1 as pinch, zwp_pointer_gestures_v1 as gestures};
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
@@ -194,6 +195,9 @@ pub struct State {
     gestures: Option<gestures::ZwpPointerGesturesV1>,
     subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     dmabuf: Option<dmabuf::ZwpLinuxDmabufV1>,
+    idle_manager: Option<idle_mgr::ZwpIdleInhibitManagerV1>,
+    /// Held while a video plays, so the screen stays awake (as mpv's does).
+    idle_inhibitor: Option<idle::ZwpIdleInhibitorV1>,
     /// The compositor's main graphics device (`dev_t`), from dmabuf feedback.
     main_device: Option<u64>,
     /// The dmabuf formats and modifiers the compositor takes, so a buffer it would refuse
@@ -288,6 +292,8 @@ impl Wl {
             gestures: None,
             subcompositor: None,
             dmabuf: None,
+            idle_manager: None,
+            idle_inhibitor: None,
             main_device: None,
             dmabuf_formats: Default::default(),
             video: None,
@@ -397,6 +403,22 @@ impl Wl {
         if let Some(t) = &self.state.toplevel {
             t.set_max_size(0, 0);
             t.set_min_size(min_w, min_h);
+        }
+    }
+
+    /// Keeps the screen from idling (the screensaver, the lock, the display going off) while
+    /// `on`, for as long as the window is visible: the compositor ignores it for a window
+    /// out of sight. Without the protocol, idling goes on as before.
+    pub fn keep_awake(&mut self, on: bool) {
+        if on == self.state.idle_inhibitor.is_some() {
+            return;
+        }
+        if !on {
+            if let Some(i) = self.state.idle_inhibitor.take() {
+                i.destroy();
+            }
+        } else if let (Some(m), Some(surface)) = (&self.state.idle_manager, &self.state.surface) {
+            self.state.idle_inhibitor = Some(m.create_inhibitor(surface, &self.qh, ()));
         }
     }
 
@@ -902,6 +924,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     "zxdg_output_manager_v1" => s.xout_manager = Some(r.bind(name, version.min(3), qh, ())),
                     "zwp_pointer_gestures_v1" => s.gestures = Some(r.bind(name, version.min(3), qh, ())),
                     "wl_subcompositor" => s.subcompositor = Some(r.bind(name, 1, qh, ())),
+                    "zwp_idle_inhibit_manager_v1" => s.idle_manager = Some(r.bind(name, 1, qh, ())),
                     "zwp_linux_dmabuf_v1" if version >= 3 => {
                         let d: dmabuf::ZwpLinuxDmabufV1 = r.bind(name, version.min(4), qh, ());
                         // Which card the compositor draws with: the helper draws on the same.
@@ -953,6 +976,8 @@ ignore_events!(
     wl_subsurface::WlSubsurface,
     wl_region::WlRegion,
     dmabuf_params::ZwpLinuxBufferParamsV1,
+    idle_mgr::ZwpIdleInhibitManagerV1,
+    idle::ZwpIdleInhibitorV1,
 );
 
 impl Dispatch<dmabuf::ZwpLinuxDmabufV1, ()> for State {

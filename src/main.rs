@@ -321,6 +321,9 @@ fn run(o: Opening) -> i32 {
                 }
             }
         }
+        // A playing video keeps the screen awake, as mpv's does (ALI-2360); anything else,
+        // or none, lets it go.
+        wl.keep_awake(app.media.as_ref().is_some_and(|m| m.keeps_screen_awake()));
         // Taken every turn, so a seek made before the bus joined isn't sent late.
         let seeked = app.take_seeked();
         if let Some(m) = &mpris {
