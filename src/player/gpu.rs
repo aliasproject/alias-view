@@ -34,6 +34,9 @@ pub enum Command {
     Size(u32, u32),
     /// The compositor is done with this buffer.
     Release(usize),
+    /// The machine started (`true`) or stopped running on battery. Only an M1's helper
+    /// changes anything for it: it scales the picture more cheaply on battery (ALI-3030).
+    Battery(bool),
 }
 
 impl Command {
@@ -47,6 +50,8 @@ impl Command {
             Command::Mute(false) => "unmute".into(),
             Command::Size(w, h) => format!("size {} {}", w.max(1), h.max(1)),
             Command::Release(slot) => format!("release {slot}"),
+            Command::Battery(true) => "battery".into(),
+            Command::Battery(false) => "mains".into(),
         }
     }
 }
@@ -69,6 +74,9 @@ pub struct Session {
     /// It closed cleanly (end of stream), as a helper exiting does; not a read error with
     /// the helper perhaps still running.
     closed_cleanly: bool,
+    /// It draws on an M1, which scales more cheaply on battery: only then is the power
+    /// watched.
+    pub apple: bool,
 }
 
 impl Session {
@@ -93,7 +101,7 @@ impl Session {
             if e.kind() == std::io::ErrorKind::NotFound { "bubblewrap (bwrap), which keeps video in a sandbox, isn't installed".to_string() } else { format!("the player didn't start ({e})") }
         })?;
         rustix::io::ioctl_fionbio(&socket, true).map_err(|_| "the player didn't start".to_string())?;
-        Ok(Session { child, socket, gone: false, closed_cleanly: false })
+        Ok(Session { child, socket, gone: false, closed_cleanly: false, apple: vendor == Vendor::Apple })
     }
 
     /// For the loop's poll.
@@ -236,5 +244,8 @@ mod tests {
         assert_eq!(Command::Mute(true).line(), "mute");
         assert_eq!(Command::Size(0, 720).line(), "size 1 720");
         assert_eq!(Command::Release(2).line(), "release 2");
+        // The words alias-playback's helper takes for the power changing.
+        assert_eq!(Command::Battery(true).line(), "battery");
+        assert_eq!(Command::Battery(false).line(), "mains");
     }
 }

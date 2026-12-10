@@ -106,9 +106,21 @@ pub struct Media {
 }
 
 impl Media {
+    /// Its helper scales differently on battery (an M1's), so the power is worth watching.
+    pub fn watches_power(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.apple)
+    }
+
+    /// The machine started (`true`) or stopped running on battery.
+    pub fn set_on_battery(&self, on_battery: bool) {
+        if let Some(s) = self.session.as_ref().filter(|s| s.apple) {
+            s.send(Command::Battery(on_battery));
+        }
+    }
+
     /// Opens `path` in a new helper on the card at `node`, playing from the start, with the
-    /// volume and mute the last file had.
-    pub fn open(path: PathBuf, kind: Kind, node: Result<OwnedFd, String>, size: (u32, u32), volume: f64, muted: bool) -> Media {
+    /// volume and mute the last file had. On battery, an M1's helper is told so at once.
+    pub fn open(path: PathBuf, kind: Kind, node: Result<OwnedFd, String>, size: (u32, u32), volume: f64, muted: bool, on_battery: bool) -> Media {
         let mut m = Media {
             path,
             kind,
@@ -132,6 +144,10 @@ impl Media {
             Ok(s) => {
                 s.send(Command::Volume(volume));
                 s.send(Command::Mute(muted));
+                // It starts as on mains.
+                if on_battery && s.apple {
+                    s.send(Command::Battery(true));
+                }
                 s.send(Command::Play);
                 m.session = Some(s);
             }
@@ -142,7 +158,7 @@ impl Media {
 
     /// A media file that can't be opened at all, with why.
     pub fn failed(path: PathBuf, kind: Kind, why: String) -> Media {
-        Media::open(path, kind, Err(why), (1, 1), 100.0, false)
+        Media::open(path, kind, Err(why), (1, 1), 100.0, false, false)
     }
 
     /// The screen should stay awake: a video is playing, as with mpv. A song, a video file

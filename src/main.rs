@@ -18,6 +18,7 @@ mod loader;
 mod mpris;
 mod pixels;
 mod player;
+mod power;
 mod render;
 mod sort;
 mod text;
@@ -252,6 +253,7 @@ fn run(o: Opening) -> i32 {
     let mut mpris_joining: Option<Receiver<Option<mpris::Mpris>>> = None;
     let mut mpris_said = None;
     let mut mpris_tried = false;
+    let mut power: Option<std::sync::mpsc::Receiver<bool>> = None;
     let mut first_frame = true;
     let mut configured_at: Option<Instant> = None;
     // Recolours when aliasOS's theme changes. Started after the first frame, as nothing
@@ -319,6 +321,16 @@ fn run(o: Opening) -> i32 {
                 if wl.state.configured {
                     app.sync_media(&mut wl);
                 }
+            }
+        }
+        // Whether the machine runs on battery, watched from the first video whose helper
+        // scales differently for it (an M1's) on.
+        if power.is_none() && app.media.as_ref().is_some_and(|m| m.watches_power()) {
+            power = Some(power::spawn());
+        }
+        if let Some(rx) = &power {
+            for on_battery in rx.try_iter() {
+                app.set_on_battery(on_battery);
             }
         }
         // A playing video keeps the screen awake, as mpv's does (ALI-2360); anything else,

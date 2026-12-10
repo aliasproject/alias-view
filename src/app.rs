@@ -100,6 +100,8 @@ pub struct App {
     /// Carried from one video or song to the next.
     pub volume: f64,
     pub muted: bool,
+    /// Whether the machine runs on battery, once UPower has said (`power`).
+    on_battery: Option<bool>,
     /// The player's control bar.
     controls: Controls,
     icons: crate::player::icons::Icons,
@@ -170,6 +172,7 @@ impl App {
             media: None,
             volume: 100.0,
             muted: false,
+            on_battery: None,
             controls: Controls::default(),
             icons: Default::default(),
             overlay: Vec::new(),
@@ -302,7 +305,7 @@ impl App {
                 let size = (b.w.max(1) as u32, b.h.max(1) as u32);
                 let resume = self.resume.take().filter(|(p, ..)| *p == path).map(|(_, at, play)| (at, play));
                 self.media = Some(if wl.can_show_video() {
-                    let mut m = Media::open(path, kind, player::gpu::open_node(wl.render_node_path().as_deref()), size, self.volume, self.muted);
+                    let mut m = Media::open(path, kind, player::gpu::open_node(wl.render_node_path().as_deref()), size, self.volume, self.muted, self.on_battery == Some(true));
                     // Paused before: paused from the start, so nothing plays before the seek.
                     if resume.is_some_and(|(_, play)| !play) {
                         m.pause();
