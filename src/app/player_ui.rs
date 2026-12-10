@@ -748,8 +748,6 @@ impl App {
         }
     }
 
-    /// A media controller (the bar, playerctl, the screensaver) asked for something. Next
-    /// and Previous go to the next video or song, past any pictures between.
     /// UPower said whether the machine runs on battery: the open video's helper hears of a
     /// change, and the next one starts knowing it.
     pub fn set_on_battery(&mut self, on_battery: bool) {
@@ -764,6 +762,8 @@ impl App {
         }
     }
 
+    /// A media controller (the bar, playerctl, the screensaver) asked for something. Next
+    /// and Previous go to the next video or song, past any pictures between.
     pub fn mpris_request(&mut self, r: crate::mpris::Request) {
         use crate::mpris::Request;
         if r == Request::Quit {
