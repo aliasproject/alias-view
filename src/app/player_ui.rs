@@ -748,6 +748,20 @@ impl App {
         }
     }
 
+    /// UPower said whether the machine runs on battery: the open video's helper hears of a
+    /// change, and the next one starts knowing it.
+    pub fn set_on_battery(&mut self, on_battery: bool) {
+        if self.on_battery == Some(on_battery) {
+            return;
+        }
+        // Not told before: each helper starts as on mains.
+        let told = self.on_battery.is_some() || on_battery;
+        self.on_battery = Some(on_battery);
+        if let Some(m) = self.media.as_ref().filter(|_| told) {
+            m.set_on_battery(on_battery);
+        }
+    }
+
     /// A media controller (the bar, playerctl, the screensaver) asked for something. Next
     /// and Previous go to the next video or song, past any pictures between.
     pub fn mpris_request(&mut self, r: crate::mpris::Request) {
