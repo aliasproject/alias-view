@@ -783,9 +783,13 @@ impl Wl {
     }
 
     /// Puts data on the clipboard and serves it until another program takes over.
-    /// Needs a recent input serial, which it has after a key press.
+    /// Needs a recent input serial, which it has after a key press, or once the window has
+    /// had the keyboard. Without one the compositor would drop the offer without a word.
     pub fn set_clipboard(&mut self, offer: Offer) -> bool {
         let (Some(m), Some(d)) = (&self.state.data_manager, &self.state.data_device) else { return false };
+        if self.state.input_serial == 0 {
+            return false;
+        }
         let source = m.create_data_source(&self.qh, ());
         for (mime, _) in &offer.mimes {
             source.offer(mime.clone());

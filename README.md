@@ -211,6 +211,13 @@ latter's options.
   info panel and the key list are read as lines; the grid is a list whose focused tile
   carries the focus, so it's announced as it moves; messages go to a status node.
   Checked with libatspi in the container (`bench/` has the scripts used).
+- Every key has an action in the tree, so anything the keyboard does can be done without
+  it. What has a control on screen is pressed there: the grid's tiles and the player's bar.
+  The rest are buttons in a "Viewer actions" group, which isn't drawn and never takes the
+  focus: Next picture, Zoom in, Move left, Folder grid, Picture info, Copy, Move to the
+  Trash and so on. One that would do nothing now is disabled, and a panel's, the grid's or
+  an animation's says whether it's on. The picture's description gives its zoom ("Zoom 50%,
+  fitted to the window"). A test fails if a key in either list has no action.
 - The grid's focus ring is 3 px in the theme's accent, held to 3:1 against the
   background and the tiles; all text is held to 4.5:1 on what it sits on. A theme whose
   colours fall short is pulled up to those ratios, and a unit test checks the built-in

@@ -362,6 +362,7 @@ fn run(o: Opening) -> i32 {
             let reqs: Vec<_> = a.actions.try_iter().collect();
             for r in reqs {
                 app.a11y_action(r);
+                app.copy_if_asked(&mut wl);
             }
         }
         let now = Instant::now();

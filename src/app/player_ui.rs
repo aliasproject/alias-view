@@ -273,15 +273,19 @@ impl App {
                 true
             }
             k::KEY_t => {
-                // Said each time, even unchanged: each announcement goes in the other node.
-                if let Some(text) = self.media.as_ref().map(|m| m.position_text()) {
-                    self.say(text);
-                }
+                self.say_position();
                 true
             }
             // Picture info and zoom don't apply to a video or song.
             k::KEY_i | k::KEY_plus | k::KEY_equal | k::KEY_KP_Add | k::KEY_minus | k::KEY_KP_Subtract | k::KEY_0 | k::KEY_1 => true,
             _ => false,
+        }
+    }
+
+    /// Said each time, even unchanged: each announcement goes in the other node.
+    pub(super) fn say_position(&mut self) {
+        if let Some(text) = self.media.as_ref().map(|m| m.position_text()) {
+            self.say(text);
         }
     }
 

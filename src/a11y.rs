@@ -1,7 +1,10 @@
 //! Screen readers, through AccessKit's AT-SPI adapter. The window holds one image node
 //! named for the picture and its place in the list; the info panel, the key list and
 //! the grid appear as nodes while they're open, and the grid's focused tile carries
-//! the focus so it's announced as it moves.
+//! the focus so it's announced as it moves. The "Viewer actions" group has a button for
+//! every key with no control of its own ([`Do`]). They aren't drawn and never take the
+//! focus. They're nodes, not AccessKit custom actions on the picture, because its AT-SPI
+//! adapter offers one action a node, the click, and leaves custom actions out.
 //!
 //! The adapter starts after the first frame, so it never delays the picture, and does
 //! nothing until a screen reader asks.
@@ -24,6 +27,8 @@ const BYLINE: NodeId = NodeId(9);
 /// A test session's clock (src/clock.rs). Not there in an ordinary run.
 pub const CLOCK: NodeId = NodeId(12);
 const CONTROL: u64 = 300;
+const ACTIONS: NodeId = NodeId(13);
+const ACTION: u64 = 400;
 const INFO_LINE: u64 = 100;
 const HELP_LINE: u64 = 200;
 const TILE: u64 = 10_000;
@@ -43,6 +48,106 @@ pub fn control_id(i: usize) -> NodeId {
 
 pub fn control_index(id: NodeId) -> Option<usize> {
     id.0.checked_sub(CONTROL).filter(|i| *i < 100).map(|i| i as usize)
+}
+
+/// What a key does that no drawn control offers, as a button in "Viewer actions".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Do {
+    Next,
+    Previous,
+    First,
+    Last,
+    ZoomIn,
+    ZoomOut,
+    Fit,
+    ActualSize,
+    MoveLeft,
+    MoveRight,
+    MoveUp,
+    MoveDown,
+    PlayAnimation,
+    Grid,
+    Info,
+    Copy,
+    Trash,
+    PutBack,
+    SayPosition,
+    Keys,
+    Back,
+    Quit,
+}
+
+impl Do {
+    /// In the order the key lists have them, which is the order in the tree.
+    pub const ALL: [Do; 22] = [
+        Do::Next,
+        Do::Previous,
+        Do::First,
+        Do::Last,
+        Do::ZoomIn,
+        Do::ZoomOut,
+        Do::Fit,
+        Do::ActualSize,
+        Do::MoveLeft,
+        Do::MoveRight,
+        Do::MoveUp,
+        Do::MoveDown,
+        Do::PlayAnimation,
+        Do::Grid,
+        Do::Info,
+        Do::Copy,
+        Do::Trash,
+        Do::PutBack,
+        Do::SayPosition,
+        Do::Keys,
+        Do::Back,
+        Do::Quit,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Do::Next => "Next picture",
+            Do::Previous => "Previous picture",
+            Do::First => "First picture",
+            Do::Last => "Last picture",
+            Do::ZoomIn => "Zoom in",
+            Do::ZoomOut => "Zoom out",
+            Do::Fit => "Fit to the window",
+            Do::ActualSize => "Actual size",
+            Do::MoveLeft => "Move left",
+            Do::MoveRight => "Move right",
+            Do::MoveUp => "Move up",
+            Do::MoveDown => "Move down",
+            Do::PlayAnimation => "Play animation",
+            Do::Grid => "Folder grid",
+            Do::Info => "Picture info",
+            Do::Copy => "Copy",
+            Do::Trash => "Move to the Trash",
+            Do::PutBack => "Put back from the Trash",
+            Do::SayPosition => "Say the position",
+            Do::Keys => "Keys",
+            Do::Back => "Back out",
+            Do::Quit => "Quit",
+        }
+    }
+
+    pub fn id(self) -> NodeId {
+        NodeId(ACTION + self as u64)
+    }
+
+    pub fn from_id(id: NodeId) -> Option<Do> {
+        Self::ALL.into_iter().find(|d| d.id() == id)
+    }
+}
+
+/// One of the "Viewer actions" as it is now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActionSnap {
+    pub what: Do,
+    /// Whether it would do anything now. If not, it's there but can't be pressed.
+    pub enabled: bool,
+    /// For what's on or off: a panel, the grid, an animation playing.
+    pub on: Option<bool>,
 }
 
 /// What a player control is to a screen reader.
@@ -80,6 +185,9 @@ pub struct Snapshot<'a> {
     pub title: &'a str,
     pub picture: String,
     pub bounds: Rect,
+    /// How far it's zoomed, and whether that's past fitting.
+    pub zoom: Option<String>,
+    pub actions: Vec<ActionSnap>,
     pub info: Option<Vec<(String, String)>>,
     pub help: Option<Vec<(&'a str, &'a str)>>,
     /// Tile names and the focused one.
@@ -104,6 +212,9 @@ pub fn tree(s: &Snapshot) -> TreeUpdate {
     let mut picture = Node::new(if s.video { Role::Video } else { Role::Image });
     picture.set_label(s.picture.clone());
     picture.set_bounds(s.bounds);
+    if let Some(zoom) = &s.zoom {
+        picture.set_description(zoom.clone());
+    }
     nodes.push((PICTURE, picture));
     let mut focus = PICTURE;
     if let Some(lines) = &s.info {
@@ -208,6 +319,24 @@ pub fn tree(s: &Snapshot) -> TreeUpdate {
             focus = control_id(i);
         }
     }
+    let mut group = Node::new(Role::Group);
+    group.set_label("Viewer actions");
+    group.set_children(s.actions.iter().map(|a| a.what.id()).collect::<Vec<_>>());
+    for a in &s.actions {
+        let mut n = Node::new(Role::Button);
+        n.set_label(a.what.name());
+        if let Some(on) = a.on {
+            n.set_toggled(accesskit::Toggled::from(on));
+        }
+        if a.enabled {
+            n.add_action(Action::Click);
+        } else {
+            n.set_disabled();
+        }
+        nodes.push((a.what.id(), n));
+    }
+    nodes.push((ACTIONS, group));
+    children.push(ACTIONS);
     let mut status = Node::new(Role::Status);
     status.set_live(Live::Polite);
     if let Some(text) = s.status {
@@ -356,6 +485,8 @@ mod tests {
             title: "photo.jpg (3 of 12)",
             picture: "photo.jpg, 3 of 12".into(),
             bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
+            zoom: None,
+            actions: Vec::new(),
             info: None,
             help: None,
             grid: None,
