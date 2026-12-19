@@ -144,7 +144,7 @@ impl Do {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ActionSnap {
     pub what: Do,
-    /// Whether it would do anything now. If not, it's there but can't be pressed.
+    /// Whether it would do anything now. If not, it's there but disabled.
     pub enabled: bool,
     /// For what's on or off: a panel, the grid, an animation playing.
     pub on: Option<bool>,
@@ -328,9 +328,10 @@ pub fn tree(s: &Snapshot) -> TreeUpdate {
         if let Some(on) = a.on {
             n.set_toggled(accesskit::Toggled::from(on));
         }
-        if a.enabled {
-            n.add_action(Action::Click);
-        } else {
+        // Always there, even disabled: libatspi reads which interfaces a node has once, so
+        // an action that came later would never be seen. `App::a11y_action` checks.
+        n.add_action(Action::Click);
+        if !a.enabled {
             n.set_disabled();
         }
         nodes.push((a.what.id(), n));

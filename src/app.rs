@@ -1756,7 +1756,7 @@ mod tests {
     /// What the tree offers: each button that can be pressed, by name.
     fn offered(a: &mut App) -> Vec<(String, accesskit::NodeId)> {
         let t = a.snapshot_tree();
-        t.nodes.iter().filter(|(_, n)| n.supports_action(accesskit::Action::Click)).filter_map(|(id, n)| Some((n.label()?.to_string(), *id))).collect()
+        t.nodes.iter().filter(|(_, n)| n.supports_action(accesskit::Action::Click) && !n.is_disabled()).filter_map(|(id, n)| Some((n.label()?.to_string(), *id))).collect()
     }
 
     /// A viewer on the first of three pictures, 600x600 in a 400x300 window, shown.
@@ -1833,7 +1833,7 @@ mod tests {
             for want in *actions {
                 let n = t.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some(want)).unwrap_or_else(|| panic!("{key}: no {want}"));
                 let does = if n.role() == accesskit::Role::Slider { accesskit::Action::SetValue } else { accesskit::Action::Click };
-                assert!(n.supports_action(does), "{key}: {want} can't be pressed");
+                assert!(n.supports_action(does) && !n.is_disabled(), "{key}: {want} can't be pressed");
                 assert!(*key != "Tab" || n.supports_action(accesskit::Action::Focus));
             }
         }
@@ -1894,14 +1894,14 @@ mod tests {
     }
 
     #[test]
-    fn an_action_that_would_do_nothing_is_there_but_cant_be_pressed() {
+    fn an_action_that_would_do_nothing_is_there_but_disabled() {
         let mut a = showing();
         let names = |a: &mut App| offered(a).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
         for off in ["Move left", "Play animation", "Put back from the Trash"] {
             assert!(!names(&mut a).iter().any(|n| n == off), "{off}");
         }
         let t = a.snapshot_tree();
-        assert!(t.nodes.iter().any(|(id, n)| *id == Do::MoveLeft.id() && n.is_disabled()));
+        assert!(t.nodes.iter().any(|(id, n)| *id == Do::MoveLeft.id() && n.is_disabled() && n.supports_action(accesskit::Action::Click)));
         // Nor does a press that arrives anyway do anything.
         press(&mut a, Do::Grid.id());
         press(&mut a, Do::Next.id());
