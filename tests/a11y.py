@@ -43,6 +43,7 @@ GIF = base64.b64decode(
 )
 # What has to have a name: a person is told of these, or can press them.
 NAMED = {"frame", "image", "video", "button", "push button", "toggle button", "slider", "spin button", "list box", "list item", "dialog", "panel", "grouping"}
+PROCS = []  # All that was started, so even a session that failed to start is stopped.
 SCRATCH = Path()  # Set in main(), short: a socket's path has to fit in 108 bytes.
 
 
@@ -72,7 +73,6 @@ class Session:
     """The compositor, the buses, the registry and the scratch folders."""
 
     def __init__(self):
-        self.procs = []
         self.run = SCRATCH / "run"
         for d in ("run", "home", "data", "state", "config", "cache", "pictures"):
             (SCRATCH / d).mkdir(mode=0o700)
@@ -98,7 +98,7 @@ class Session:
     def spawn(self, name, argv, **more):
         p = subprocess.Popen([str(a) for a in argv], env=self.env, stdin=subprocess.DEVNULL, stderr=open(SCRATCH / f"{name}.log", "a"),
                              **{"stdout": subprocess.DEVNULL, **more})
-        self.procs.append(p)
+        PROCS.append(p)
         return p
 
     def start_compositor(self):
@@ -256,6 +256,7 @@ def look_around(v):
     """Steps, zoom, panels and the grid."""
     v.shows("a.png, 1 of 4")
     assert v.picture()[1].endswith("fitted to the window"), v.picture()
+    assert not on(v.find("Play animation"), "PRESSED"), "a still picture isn't playing"
     v.check("picture")
     v.press("Next picture")
     v.shows("b.png, 2 of 4")
@@ -358,6 +359,8 @@ def other_disk(session):
         quit_by(v, "Back out")
     finally:
         shutil.rmtree(there)
+        if not had:
+            shutil.rmtree(trash, ignore_errors=True)  # Only there if the check above failed.
 
 
 def quit_by(v, name):
@@ -378,7 +381,7 @@ def main():
     warnings.filterwarnings("ignore", category=DeprecationWarning)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     SCRATCH = Path(tempfile.mkdtemp(prefix="av-a11y-", dir="/tmp"))
-    session, clean = None, False
+    clean = False
     try:
         session = Session()
         Atspi.init()
@@ -393,7 +396,7 @@ def main():
         clean = True
         print(f"all passed, in headless {session.compositor}")
     finally:
-        for p in reversed(session.procs if session else []):
+        for p in reversed(PROCS):
             p.kill()
             p.wait()
         if clean and "--keep" not in sys.argv:
