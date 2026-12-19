@@ -257,3 +257,30 @@ fn not_a_picture_and_bad_arguments_fail_cleanly() {
     let out = Command::new(BIN).arg(s.path("missing.jpg")).env_remove("WAYLAND_DISPLAY").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// A run that should stop before any window. If it didn't, there's no display for it.
+fn refused(file: &Path, s: &Scratch, env: &[(&str, &str)]) -> (Option<i32>, String) {
+    let mut c = Command::new(BIN);
+    c.arg(file).env_clear().env("HOME", &s.0).env("XDG_RUNTIME_DIR", &s.0).env("WAYLAND_DISPLAY", "nowhere").env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+    let out = c.envs(env.iter().copied()).output().unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn a_test_session_starts_only_with_a_scratch_data_folder_and_a_time_it_can_read() {
+    let s = Scratch::new("session");
+    write_png(&s.path("a.png"), 4, 4);
+    let (file, data) = (s.path("a.png"), s.path("data"));
+    let data = data.to_str().unwrap();
+    let on = ("ALIAS_VIEW_TEST_SESSION", "1");
+    let (code, err) = refused(&file, &s, &[on]);
+    assert!(code == Some(2) && err.contains("XDG_DATA_HOME"), "{code:?} {err}");
+    let (code, err) = refused(&file, &s, &[on, ("XDG_DATA_HOME", data), ("ALIAS_FAKE_NOW", "yesterday")]);
+    assert!(code == Some(2) && err.contains("ALIAS_FAKE_NOW"), "{code:?} {err}");
+    // With both right it gets as far as looking for a display; so does an ordinary run,
+    // whatever ALIAS_FAKE_NOW says.
+    for env in [&[on, ("XDG_DATA_HOME", data), ("ALIAS_FAKE_NOW", "2026-12-08T09:00:00-07:00")][..], &[("ALIAS_FAKE_NOW", "yesterday")]] {
+        let (code, err) = refused(&file, &s, env);
+        assert!(code == Some(1) && !err.contains("test session") && !err.contains("ALIAS_FAKE_NOW"), "{code:?} {err}");
+    }
+}

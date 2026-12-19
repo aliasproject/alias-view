@@ -167,7 +167,7 @@ impl App {
             if let Some(s) = said {
                 self.say(s);
             }
-            self.poke_controls(Instant::now());
+            self.poke_controls(crate::clock::now());
             self.overlay_bar();
         }
         if now == Phase::Ended && kind == Kind::Music {
@@ -193,7 +193,7 @@ impl App {
         if self.media.is_none() || self.grid.is_some() {
             return false;
         }
-        self.poke_controls(Instant::now());
+        self.poke_controls(crate::clock::now());
         let focus = self.controls.focus;
         let step = motion::SEEK_STEP.as_secs_f64();
         let vol = scale::VOLUME_STEP as f64;
@@ -301,7 +301,7 @@ impl App {
             }
         };
         self.controls.focus = next;
-        self.poke_controls(Instant::now());
+        self.poke_controls(crate::clock::now());
         self.overlay_bar();
         self.a11y_dirty = true;
     }
@@ -351,7 +351,7 @@ impl App {
         } else {
             m.seek_by(by);
         }
-        self.seek_said_at = Some(Instant::now() + motion::SEEK_ANNOUNCE);
+        self.seek_said_at = Some(crate::clock::now() + motion::SEEK_ANNOUNCE);
         self.overlay_bar();
         self.a11y_dirty = true;
     }
@@ -370,7 +370,7 @@ impl App {
         }
         // The bar can move from under a still pointer, or come under it: a resize, new media.
         let on_bar = self.controls.shown && self.bar_under_pointer();
-        self.set_on_bar(on_bar, Instant::now());
+        self.set_on_bar(on_bar, crate::clock::now());
     }
 
     /// Whether the pointer rests on the bar. Coming onto it stops the time to hide; coming off
@@ -393,7 +393,7 @@ impl App {
         if self.media.is_none() || self.grid.is_some() {
             return false;
         }
-        let now = Instant::now();
+        let now = crate::clock::now();
         let (x, y) = (self.pointer.0 as i32, self.pointer.1 as i32);
         match *ev {
             Input::Move { .. } => {
@@ -630,7 +630,7 @@ impl App {
         let Some(i) = crate::a11y::control_index(req.target_node) else { return false };
         let Some(l) = self.bar_layout() else { return false };
         let Some(c) = l.controls().nth(i) else { return true };
-        self.poke_controls(Instant::now());
+        self.poke_controls(crate::clock::now());
         match req.action {
             accesskit::Action::Click => self.activate(c),
             accesskit::Action::Focus => {
@@ -795,7 +795,7 @@ impl App {
                 // Nothing to seek while it opens, so nothing to say either.
                 if let Some(m) = self.media.as_mut().filter(|m| m.heard) {
                     m.seek_to(s);
-                    self.seek_said_at = Some(Instant::now() + motion::SEEK_ANNOUNCE);
+                    self.seek_said_at = Some(crate::clock::now() + motion::SEEK_ANNOUNCE);
                 }
             }
             Request::Volume(v) => {

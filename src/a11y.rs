@@ -21,6 +21,8 @@ pub const CONTROLS: NodeId = NodeId(7);
 const SONG: NodeId = NodeId(8);
 const ANNOUNCE: [NodeId; 2] = [NodeId(10), NodeId(11)];
 const BYLINE: NodeId = NodeId(9);
+/// A test session's clock (src/clock.rs). Not there in an ordinary run.
+pub const CLOCK: NodeId = NodeId(12);
 const CONTROL: u64 = 300;
 const INFO_LINE: u64 = 100;
 const HELP_LINE: u64 = 200;
@@ -90,6 +92,8 @@ pub struct Snapshot<'a> {
     /// Something to say once, politely, and which of two nodes to say it in: alternating,
     /// the same words twice still change a node, so they're said again.
     pub announce: Option<(String, bool)>,
+    /// How far a test session's time has been moved on, in seconds.
+    pub clock: Option<f64>,
 }
 
 pub fn tree(s: &Snapshot) -> TreeUpdate {
@@ -223,6 +227,15 @@ pub fn tree(s: &Snapshot) -> TreeUpdate {
         nodes.push((id, n));
         children.push(id);
     }
+    if let Some(secs) = s.clock {
+        let mut n = Node::new(Role::SpinButton);
+        n.set_label("Test clock");
+        n.set_numeric_value(secs);
+        n.set_min_numeric_value(0.0);
+        n.add_action(Action::SetValue);
+        nodes.push((CLOCK, n));
+        children.push(CLOCK);
+    }
     root.set_children(children);
     nodes.push((ROOT, root));
     TreeUpdate { nodes, tree: Some(TreeInfo::new(ROOT)), tree_id: TreeId::ROOT, focus }
@@ -350,6 +363,7 @@ mod tests {
             player: None,
             video: false,
             announce: None,
+            clock: None,
         }
     }
 
@@ -360,6 +374,16 @@ mod tests {
         assert_eq!(pic.role(), Role::Image);
         assert_eq!(pic.label(), Some("photo.jpg, 3 of 12"));
         assert_eq!(t.focus, PICTURE);
+    }
+
+    #[test]
+    fn only_a_test_session_has_the_clock() {
+        let mut s = snap();
+        assert!(!tree(&s).nodes.iter().any(|(id, _)| *id == CLOCK));
+        s.clock = Some(4.0);
+        let t = tree(&s);
+        let (_, clock) = t.nodes.iter().find(|(id, _)| *id == CLOCK).unwrap();
+        assert_eq!((clock.label(), clock.numeric_value(), clock.supports_action(Action::SetValue)), (Some("Test clock"), Some(4.0), true));
     }
 
     #[test]

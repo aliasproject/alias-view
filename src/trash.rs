@@ -53,8 +53,13 @@ enum Failure {
     Move(io::Error),
 }
 
-/// Moves `path` into the home Trash at `home`, or into its own disk's Trash.
+/// Moves `path` into the home Trash at `home`, or into its own disk's Trash. A test session
+/// uses only the home one, in its scratch folder, so nothing it does lands anywhere else.
 pub fn trash(home: &Path, path: &Path) -> Result<Trashed, String> {
+    trash_within(home, path, crate::clock::testing())
+}
+
+fn trash_within(home: &Path, path: &Path, only_home: bool) -> Result<Trashed, String> {
     let abs = absolute_parent(path).map_err(|e| format!("can't move it to the Trash: {e}"))?;
     let dev = fs::symlink_metadata(&abs).map_err(|e| format!("can't move it to the Trash: {e}"))?.dev();
     // The home Trash is made only when it's used: a home Trash that can't be made
@@ -62,7 +67,10 @@ pub fn trash(home: &Path, path: &Path) -> Result<Trashed, String> {
     let same_disk = disk_of(home) == Some(dev);
     // Even on the home Trash's disk a bind mount can refuse the move, so the disk's own
     // Trash comes next, as in Gannet.
-    let top = top_of_disk(&abs, dev);
+    let top = if only_home { None } else { top_of_disk(&abs, dev) };
+    if only_home && !same_disk {
+        return Err(format!("it's on another disk than this test session's Trash ({}), so it stays where it is", home.display()));
+    }
     let mut t = trash_to(home, &abs, same_disk, top.as_deref(), rustix::process::getuid().as_raw())?;
     // The viewer's list keeps paths as it was given them, so putting the file back adds
     // the same path it removed. The move, `Path=` and the restore use the resolved one.
@@ -155,7 +163,7 @@ fn move_into(place: &Place, abs: &Path) -> Result<Trashed, Failure> {
         None => abs,
     };
     let name = abs.file_name().ok_or_else(|| Failure::Move(io::Error::from(io::ErrorKind::InvalidInput)))?;
-    let info_text = format!("[Trash Info]\nPath={}\nDeletionDate={}\n", encode_path(shown), local_now());
+    let info_text = format!("[Trash Info]\nPath={}\nDeletionDate={}\n", encode_path(shown), crate::clock::local());
     let root = &place.root;
     for n in 1..10_000 {
         let candidate = trash_name(name, n);
@@ -256,13 +264,6 @@ pub fn encode_path(path: &Path) -> String {
     out
 }
 
-/// Now as `YYYY-MM-DDThh:mm:ss` local time, which the spec asks for.
-fn local_now() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let offset = fs::read("/etc/localtime").ok().and_then(|d| tz_offset(&d, secs)).unwrap_or(0);
-    civil(secs + offset)
-}
-
 /// The UTC offset in effect at `t`, from a TZif file. Reading it here keeps the C
 /// library's `localtime_r`, and the unsafe code calling it takes, out of the program.
 pub fn tz_offset(d: &[u8], t: i64) -> Option<i64> {
@@ -291,7 +292,7 @@ pub fn tz_offset(d: &[u8], t: i64) -> Option<i64> {
 }
 
 /// Seconds since the epoch to a calendar date and time, by the days-from-civil method.
-fn civil(t: i64) -> String {
+pub fn civil(t: i64) -> String {
     let (days, rem) = (t.div_euclid(86400), t.rem_euclid(86400));
     let z = days + 719468;
     let era = z.div_euclid(146097);
@@ -303,6 +304,15 @@ fn civil(t: i64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// Days since the epoch of a calendar date: the other way round.
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 
 #[cfg(test)]
@@ -510,11 +520,44 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// Needs a second disk to show anything: /dev/shm is one wherever the tests run.
+    #[test]
+    fn a_test_session_refuses_a_file_on_another_disk_and_leaves_that_disk_alone() {
+        let d = scratch("session");
+        let home = d.join("data/Trash");
+        let shm = Path::new("/dev/shm").join(format!("alias-view-trash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&shm);
+        if fs::create_dir_all(&shm).is_err() || disk_of(&shm) == disk_of(&home) {
+            eprintln!("no second disk here: not checked");
+            return;
+        }
+        let pic = shm.join("a.jpg");
+        fs::write(&pic, b"x").unwrap();
+        let disk_trash = Path::new("/dev/shm").join(format!(".Trash-{}", me()));
+        let before = disk_trash.exists();
+        let e = trash_within(&home, &pic, true).unwrap_err();
+        assert!(e.contains("another disk") && e.contains("stays where it is"), "{e}");
+        assert!(pic.exists() && !home.exists());
+        assert_eq!(disk_trash.exists(), before, "nothing made on the other disk");
+        // On the scratch folder's own disk it goes to the scratch Trash, and comes back.
+        let near = d.join("b.jpg");
+        fs::write(&near, b"x").unwrap();
+        let t = trash_within(&home, &near, true).unwrap();
+        assert!(t.file.starts_with(&home), "{:?}", t.file);
+        restore(&t).unwrap();
+        assert!(near.exists());
+        let _ = fs::remove_dir_all(&shm);
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn calendar_dates() {
         assert_eq!(civil(0), "1970-01-01T00:00:00");
         assert_eq!(civil(951_782_400), "2000-02-29T00:00:00");
         assert_eq!(civil(1_795_779_296), "2026-11-27T11:34:56");
+        for (y, m, d) in [(1970, 1, 1), (2000, 2, 29), (2026, 12, 31), (1969, 3, 1)] {
+            assert_eq!(civil(days_from_civil(y, m, d) * 86400), format!("{y:04}-{m:02}-{d:02}T00:00:00"));
+        }
     }
 
     #[test]

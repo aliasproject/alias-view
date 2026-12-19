@@ -1,7 +1,7 @@
 //! The system theme, read the way Gannet reads it: on aliasOS that's
-//! `~/.local/state/aliasos/current/theme/colors.toml`, always under the home folder
-//! whatever `XDG_STATE_HOME` says. Anywhere else it's the GTK light or dark preference
-//! and a built-in palette.
+//! `aliasos/current/theme/colors.toml` in `XDG_STATE_HOME`, or in `~/.local/state` where
+//! that isn't set or has no aliasOS folder: aliasOS itself always writes to the home
+//! folder. Anywhere else it's the GTK light or dark preference and a built-in palette.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -153,7 +153,8 @@ pub fn builtin(dark: bool) -> Colors {
 }
 
 pub struct Paths {
-    pub home: PathBuf,
+    /// `XDG_STATE_HOME` if aliasOS's folder is in it, or else `~/.local/state`.
+    pub state_home: PathBuf,
     pub config_home: PathBuf,
 }
 
@@ -161,18 +162,19 @@ impl Paths {
     pub fn from_env() -> Self {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
         let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
-        Self { home, config_home }
+        let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+        Self { state_home: state_home(state, &home), config_home }
     }
 
     fn current(&self) -> PathBuf {
-        self.home.join(".local/state/aliasos/current")
+        self.state_home.join("aliasos/current")
     }
 
     /// Whether this is aliasOS, which keeps its theme in the state folder. Elsewhere
     /// the theme isn't watched at all: watching the nearest parent, as Gannet does,
     /// would wake the viewer whenever another program writes to the state folder.
     pub fn on_aliasos(&self) -> bool {
-        self.home.join(".local/state/aliasos").is_dir()
+        self.state_home.join("aliasos").is_dir()
     }
 
     /// The deepest parts of the theme's path that exist, as Gannet watches them. The
@@ -194,6 +196,10 @@ impl Paths {
             None => Vec::new(),
         }
     }
+}
+
+fn state_home(set: Option<PathBuf>, home: &Path) -> PathBuf {
+    set.filter(|p| p.is_absolute() && p.join("aliasos").is_dir()).unwrap_or_else(|| home.join(".local/state"))
 }
 
 /// Reads the theme: a few small file reads, cheap enough before the first frame.
@@ -352,7 +358,7 @@ mod tests {
     }
 
     fn paths_in(home: &Path) -> Paths {
-        Paths { home: home.to_path_buf(), config_home: home.join(".config") }
+        Paths { state_home: home.join(".local/state"), config_home: home.join(".config") }
     }
 
     #[test]
@@ -389,6 +395,21 @@ mod tests {
         swap_theme(&home, SAMPLE);
         assert!(w.changed());
         assert_eq!(reload(w.paths()).unwrap().base, 0x0B111A);
+    }
+
+    #[test]
+    fn the_theme_is_read_from_xdg_state_home_and_falls_back_to_the_home_folder() {
+        let d = scratch();
+        let (home, state) = (d.join("home"), d.join("state"));
+        swap_theme(&home, SAMPLE);
+        let base = |set: Option<&Path>| load(&Paths { state_home: state_home(set.map(Path::to_path_buf), &home), config_home: d.join("config") }).base;
+        assert_eq!(base(None), 0x0B111A);
+        assert_eq!(base(Some(&state)), 0x0B111A, "set, but aliasOS writes its theme in the home folder");
+        std::fs::create_dir_all(state.join("aliasos/current/theme")).unwrap();
+        std::fs::write(state.join("aliasos/current/theme/colors.toml"), "background = \"#111111\"\nforeground = \"#eeeeee\"\n").unwrap();
+        assert_eq!(base(Some(&state)), 0x111111, "set, with a theme in it");
+        assert_eq!(base(Some(Path::new("state"))), 0x0B111A, "relative, so XDG says to ignore it");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -501,7 +522,7 @@ mod tests {
     #[test]
     fn aliasos_theme_wins_then_gtk_then_light() {
         let d = scratch();
-        let p = Paths { home: d.join("home"), config_home: d.join("config") };
+        let p = Paths { state_home: d.join("home/.local/state"), config_home: d.join("config") };
         assert!(!load(&p).dark);
         std::fs::create_dir_all(d.join("config/gtk-4.0")).unwrap();
         std::fs::write(d.join("config/gtk-4.0/settings.ini"), "[Settings]\ngtk-application-prefer-dark-theme=1\n").unwrap();

@@ -162,6 +162,19 @@ Needs Rust 1.88 or later (edition 2024), and libheif and libxkbcommon at run tim
 `make startup` and the screenshots in development run in a throwaway container with its
 own headless sway (`bench/sway.sh`), never on the session you're in.
 
+## Test sessions
+
+`ALIAS_VIEW_TEST_SESSION=1` makes a run safe to test (`src/clock.rs`). Run it in a headless
+compositor with scratch folders, never on the session you're in.
+
+- Delete uses only the Trash in `XDG_DATA_HOME`, so that has to be set, and can't be your
+  own data folder: the viewer won't start otherwise. A file on another disk than that Trash
+  is refused and stays where it is, so keep the test pictures and `XDG_DATA_HOME` on one disk.
+- `ALIAS_FAKE_NOW` (RFC 3339, like `2026-12-08T09:00:00-07:00`) is the time, standing still:
+  trashed files get that date, and toasts, the player's bar and animations wait for it.
+- The accessibility tree has a "Test clock". Setting its value to a number of seconds moves
+  the time on that far from the start, so a test sees a toast go without waiting 4 s.
+
 ## Dependencies
 
 Each is here for one job, and the crate itself has no unsafe code
@@ -248,6 +261,7 @@ that the list matches what the viewer derives (`cargo test`).
     src/player/            video and music: the helper (gpu.rs), the bar (bar.rs), icons
     src/app/player_ui.rs   the player's keys, pointer, bar hiding and announcements
     src/exif.rs            orientation, date and camera
+    src/clock.rs           the viewer's time, and test sessions
     src/trash.rs           the freedesktop Trash, and putting things back
     src/theme.rs, text.rs, canvas.rs, sort.rs   Gannet's, trimmed
     bench/                 make benchmark, make startup and their helpers
