@@ -4,8 +4,8 @@
 //!
 //! `ALIAS_VIEW_TEST_SESSION=1` makes a run a test session. In one:
 //!
-//! - the Trash is only the one in `XDG_DATA_HOME`, which has to be set and can't be the
-//!   user's own; a file on another disk is refused instead of going to that disk's Trash;
+//! - the Trash is only the one in `XDG_DATA_HOME`, which has to be set and can't be
+//!   `~/.local/share`; a file on another disk is refused instead of going to that disk's Trash;
 //! - the time stands still at `ALIAS_FAKE_NOW` (RFC 3339), if that's set;
 //! - the accessibility tree has a "Test clock" whose value, in seconds, moves the time on.
 //!
