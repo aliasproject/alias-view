@@ -176,8 +176,9 @@ compositor with scratch folders, never on the session you're in.
   trashed files get that date, and toasts, the player's bar and animations wait for it.
 - The accessibility tree has a "Test clock". Setting its value to a number of seconds moves
   the time on that far from the start, so a test sees a toast go without waiting 4 s.
-- The theme comes only from `XDG_STATE_HOME`, if that's set, so an empty scratch folder gives
-  the built-in colours and not your own theme.
+- The theme comes only from `XDG_STATE_HOME`, if that's set to a full path, and one written
+  there later is picked up. Until then it's the built-in light or dark, as GTK's settings in
+  `XDG_CONFIG_HOME` say. Set both to scratch folders, or your own are read.
 
 `tests/a11y.py` does all this: it opens generated pictures in a headless sway (or weston, if
 sway isn't installed), on private D-Bus and accessibility buses inside bubblewrap
