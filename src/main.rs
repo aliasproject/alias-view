@@ -428,7 +428,7 @@ fn run(o: Opening) -> i32 {
                 mark(stamp, "first frame sent");
                 // With no session bus there's no screen reader to talk to, and AccessKit's
                 // helper threads would only wake now and then to find that out.
-                theme_watch = theme_paths.take().filter(theme::Paths::on_aliasos).and_then(|p| theme::Watch::new(p).ok());
+                theme_watch = theme_paths.take().filter(|p| p.watched(clock::testing())).and_then(|p| theme::Watch::new(p).ok());
                 // Read once more now it's armed: a theme set while the window opened has
                 // no event left to say so.
                 if theme_watch.is_some() {
