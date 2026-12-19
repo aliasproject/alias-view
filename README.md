@@ -153,6 +153,7 @@ RSS is after the decode with the result held, peak includes the HEIC/AVIF helper
 
     make                    # cargo build --release
     make check              # cargo test, then clippy with warnings as errors
+    python3 -B tests/a11y.py   # uses it through the accessibility tree, headless; see below
     make benchmark          # needs ImageMagick (magick) and heif-enc
     make startup            # needs Docker; see below
     make install PREFIX=/usr DESTDIR=...
@@ -174,6 +175,13 @@ compositor with scratch folders, never on the session you're in.
   trashed files get that date, and toasts, the player's bar and animations wait for it.
 - The accessibility tree has a "Test clock". Setting its value to a number of seconds moves
   the time on that far from the start, so a test sees a toast go without waiting 4 s.
+
+`tests/a11y.py` does all this: it opens generated pictures in a headless sway (or weston, if
+sway isn't installed), on private D-Bus and accessibility buses inside bubblewrap
+(`tests/harness/isolate.py`), then finds each control by name and presses it: the next
+picture, zoom, the panels, the grid, the Trash and back, copy and quit. It fails on a control
+with no name, and writes the tree at each step as JSON. It needs bubblewrap, dbus,
+at-spi2-core and python-gobject; with sway, wtype and wl-clipboard it checks copying too.
 
 ## Dependencies
 
@@ -210,7 +218,7 @@ latter's options.
   file and position ("photo.jpg, 3 of 12", or "loading", or why it can't be shown); the
   info panel and the key list are read as lines; the grid is a list whose focused tile
   carries the focus, so it's announced as it moves; messages go to a status node.
-  Checked with libatspi in the container (`bench/` has the scripts used).
+  `tests/a11y.py` uses the real viewer this way, through libatspi, on every pull request.
 - Every key has an action in the tree, so anything the keyboard does can be done without
   it. What has a control on screen is pressed there: the grid's tiles and the player's bar.
   The rest are buttons in a "Viewer actions" group, which isn't drawn and never takes the
@@ -273,6 +281,8 @@ that the list matches what the viewer derives (`cargo test`).
     src/theme.rs, text.rs, canvas.rs, sort.rs   Gannet's, trimmed
     bench/                 make benchmark, make startup and their helpers
     tests/cli.rs           --headless-decode on every format
+    tests/a11y.py          the real viewer, used through the accessibility tree
+    tests/harness/         keeps that test off the desktop's buses
 
 ## Licence
 

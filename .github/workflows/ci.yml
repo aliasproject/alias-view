@@ -1,6 +1,6 @@
 # Runs on GitHub's hosted runners, as Gannet's and Alias Calc's CI do: the repo is open
-# source, and the org's self-hosted home runners take private repos only. No test opens
-# a window.
+# source, and the org's self-hosted home runners take private repos only. Only
+# tests/a11y.py opens a window, in a headless compositor in the job's container.
 name: CI
 
 on:
@@ -52,6 +52,30 @@ jobs:
           useradd -m -u "$(stat -c %u .)" ci 2>/dev/null || useradd -m ci
           chown -R ci: .
           setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci CARGO_HOME="$PWD/.ci/cargo" CARGO_TERM_COLOR=always make check
+      # The real viewer, used through the accessibility tree: every control found by name
+      # and pressed (tests/a11y.py). After make check, which built it. Docker drops the
+      # capability sway's file asks for, and then won't run it at all, so it's taken off.
+      - name: Install the accessibility test's dependencies
+        run: |
+          pacman -S --noconfirm --needed sway dbus at-spi2-core python-gobject wtype wl-clipboard libcap >/dev/null
+          setcap -r /usr/bin/sway 2>/dev/null || true
+      - name: Accessibility test
+        timeout-minutes: 5
+        run: |
+          setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci PATH=/usr/bin:/bin A11Y_TREES="$PWD/a11y-trees" python3 -B tests/a11y.py
+      - name: Keep the logs of a failed accessibility test
+        if: failure()
+        run: |
+          mkdir -p a11y-trees/logs
+          find /tmp -maxdepth 2 -path '/tmp/av-a11y-*' -name '*.log' -exec cp {} a11y-trees/logs/ \;
+      - name: Upload the accessibility trees
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: a11y-trees
+          path: a11y-trees
+          if-no-files-found: ignore
+          retention-days: 7
 
   # design/tokens.json is the source of src/tokens.rs (design/README.md). This checks
   # that the generated file is current and that every contrast pair passes WCAG 2.2 AA
