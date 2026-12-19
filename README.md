@@ -168,13 +168,16 @@ own headless sway (`bench/sway.sh`), never on the session you're in.
 `ALIAS_VIEW_TEST_SESSION=1` makes a run safe to test (`src/clock.rs`). Run it in a headless
 compositor with scratch folders, never on the session you're in.
 
-- Delete uses only the Trash in `XDG_DATA_HOME`, so that has to be set, and can't be your
-  own data folder: the viewer won't start otherwise. A file on another disk than that Trash
+- Delete uses only the Trash in `XDG_DATA_HOME`, so that has to be set, and can't be
+  `~/.local/share`: the viewer won't start otherwise. If your own `XDG_DATA_HOME` is somewhere
+  else, the viewer can't tell, so always set a scratch one. A file on another disk than that Trash
   is refused and stays where it is, so keep the test pictures and `XDG_DATA_HOME` on one disk.
 - `ALIAS_FAKE_NOW` (RFC 3339, like `2026-12-08T09:00:00-07:00`) is the time, standing still:
   trashed files get that date, and toasts, the player's bar and animations wait for it.
 - The accessibility tree has a "Test clock". Setting its value to a number of seconds moves
   the time on that far from the start, so a test sees a toast go without waiting 4 s.
+- The theme comes only from `XDG_STATE_HOME`, if that's set, so an empty scratch folder gives
+  the built-in colours and not your own theme.
 
 `tests/a11y.py` does all this: it opens generated pictures in a headless sway (or weston, if
 sway isn't installed), on private D-Bus and accessibility buses inside bubblewrap

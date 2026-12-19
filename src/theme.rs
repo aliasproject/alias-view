@@ -153,7 +153,8 @@ pub fn builtin(dark: bool) -> Colors {
 }
 
 pub struct Paths {
-    /// `XDG_STATE_HOME` if aliasOS's folder is in it, or else `~/.local/state`.
+    /// `XDG_STATE_HOME` if aliasOS's folder is in it, or else `~/.local/state`. In a test
+    /// session, always `XDG_STATE_HOME` if it's set.
     pub state_home: PathBuf,
     pub config_home: PathBuf,
 }
@@ -163,7 +164,7 @@ impl Paths {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
         let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
         let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-        Self { state_home: state_home(state, &home), config_home }
+        Self { state_home: state_home(state, &home, crate::clock::testing()), config_home }
     }
 
     fn current(&self) -> PathBuf {
@@ -198,8 +199,11 @@ impl Paths {
     }
 }
 
-fn state_home(set: Option<PathBuf>, home: &Path) -> PathBuf {
-    set.filter(|p| p.is_absolute() && p.join("aliasos").is_dir()).unwrap_or_else(|| home.join(".local/state"))
+/// aliasOS writes its theme in the home folder even when `XDG_STATE_HOME` is set, so a set
+/// one without it isn't the last word. A test session's is: a scratch folder that's still
+/// empty mustn't show the user's own theme, and may get one later.
+fn state_home(set: Option<PathBuf>, home: &Path, testing: bool) -> PathBuf {
+    set.filter(|p| p.is_absolute() && (testing || p.join("aliasos").is_dir())).unwrap_or_else(|| home.join(".local/state"))
 }
 
 /// Reads the theme: a few small file reads, cheap enough before the first frame.
@@ -402,9 +406,11 @@ mod tests {
         let d = scratch();
         let (home, state) = (d.join("home"), d.join("state"));
         swap_theme(&home, SAMPLE);
-        let base = |set: Option<&Path>| load(&Paths { state_home: state_home(set.map(Path::to_path_buf), &home), config_home: d.join("config") }).base;
+        let base = |set: Option<&Path>| load(&Paths { state_home: state_home(set.map(Path::to_path_buf), &home, false), config_home: d.join("config") }).base;
         assert_eq!(base(None), 0x0B111A);
         assert_eq!(base(Some(&state)), 0x0B111A, "set, but aliasOS writes its theme in the home folder");
+        assert_eq!(state_home(Some(state.clone()), &home, true), state, "a test session never falls back to the user's theme");
+        assert_eq!(state_home(None, &home, true), home.join(".local/state"));
         std::fs::create_dir_all(state.join("aliasos/current/theme")).unwrap();
         std::fs::write(state.join("aliasos/current/theme/colors.toml"), "background = \"#111111\"\nforeground = \"#eeeeee\"\n").unwrap();
         assert_eq!(base(Some(&state)), 0x111111, "set, with a theme in it");

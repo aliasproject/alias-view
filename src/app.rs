@@ -1177,13 +1177,12 @@ impl App {
         }
         if let (true, Err(why)) = (mimes.is_empty(), &whole) {
             self.toast(format!("Can't copy {name}: {why}"));
-        } else if wl.set_clipboard(Offer { mimes }) {
-            self.toast(match whole {
-                Ok(()) => format!("Copied {name}"),
-                Err(why) => format!("Copied {name} as the file only: {why}"),
-            });
         } else {
-            self.toast("This desktop has no clipboard for Alias View to use");
+            self.toast(match (wl.set_clipboard(Offer { mimes }), whole) {
+                (Err(why), _) => why.into(),
+                (Ok(()), Ok(())) => format!("Copied {name}"),
+                (Ok(()), Err(why)) => format!("Copied {name} as the file only: {why}"),
+            });
         }
     }
 
@@ -1471,7 +1470,10 @@ impl App {
                 Do::Next | Do::Previous | Do::First | Do::Last => (picture, files, None),
                 Do::ZoomIn | Do::ZoomOut | Do::Fit | Do::ActualSize => (picture, img, None),
                 Do::MoveLeft | Do::MoveRight | Do::MoveUp | Do::MoveDown => (picture, self.zoomed(), None),
-                Do::PlayAnimation => (picture, self.current().is_some_and(|p| p.anim.is_some()), Some(self.playing)),
+                Do::PlayAnimation => {
+                    let moves = self.current().is_some_and(|p| p.anim.is_some());
+                    (picture, moves, Some(moves && self.playing))
+                }
                 Do::Grid => (true, true, Some(grid)),
                 Do::Info => (picture, true, Some(self.show_info)),
                 Do::Copy => (true, files, None),
