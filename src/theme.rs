@@ -171,11 +171,12 @@ impl Paths {
         self.state_home.join("aliasos/current")
     }
 
-    /// Whether this is aliasOS, which keeps its theme in the state folder. Elsewhere
-    /// the theme isn't watched at all: watching the nearest parent, as Gannet does,
-    /// would wake the viewer whenever another program writes to the state folder.
-    pub fn on_aliasos(&self) -> bool {
-        self.state_home.join("aliasos").is_dir()
+    /// Whether to watch for theme changes: only on aliasOS, which keeps its theme in the
+    /// state folder. Elsewhere, watching the nearest parent, as Gannet does, would wake
+    /// the viewer whenever another program writes to the state folder. A test session
+    /// always watches, as its scratch folder may get its first theme later.
+    pub fn watched(&self, testing: bool) -> bool {
+        testing || self.state_home.join("aliasos").is_dir()
     }
 
     /// The deepest parts of the theme's path that exist, as Gannet watches them. The
@@ -391,7 +392,9 @@ mod tests {
     #[test]
     fn a_theme_appearing_later_is_noticed() {
         let home = scratch();
-        let mut w = Watch::new(paths_in(&home)).unwrap();
+        let paths = paths_in(&home);
+        assert!(paths.watched(true) && !paths.watched(false), "with no aliasOS folder yet, only a test session watches");
+        let mut w = Watch::new(paths).unwrap();
         std::fs::create_dir_all(home.join(".local/state")).unwrap();
         assert!(w.changed());
         std::fs::create_dir_all(home.join(".local/state/aliasos/current")).unwrap();
