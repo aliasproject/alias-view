@@ -1,6 +1,7 @@
 //! What the viewer can do with no window, for tests and agents: `--render` draws the real
 //! view into a PNG, and `--headless-decode --json` says how a decode went.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::app::App;
@@ -17,9 +18,9 @@ pub fn render(o: Opening, out: &Path, size: Option<(u32, u32)>, threads: usize) 
     if player::kind_of(&file).is_some() {
         return Err(format!("can't render {}: videos and songs need a window", file.display()));
     }
-    // By identity, so a link or another spelling of the path can't have the picture replaced.
-    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(&file), std::fs::canonicalize(out))
-        && a == b
+    // By inode, so no link or other spelling of the path can have the picture written over.
+    if let (Ok(a), Ok(b)) = (std::fs::metadata(&file), std::fs::metadata(out))
+        && (a.dev(), a.ino()) == (b.dev(), b.ino())
     {
         return Err(format!("{} is the picture itself: render to another file", out.display()));
     }
@@ -35,6 +36,8 @@ pub fn render(o: Opening, out: &Path, size: Option<(u32, u32)>, threads: usize) 
     };
     pixels::check_size(w, h).map_err(|e| format!("can't render {}: {e}", file.display()))?;
     app.resize(w, h, 1.0);
+    // A window that's the size it started at doesn't ask by itself.
+    app.ask_current();
     while app.current().is_none_or(|p| p.screen.is_none() && p.error.is_none()) {
         let done = app.loader.done.recv().map_err(|_| "the decoder stopped".to_string())?;
         app.done(done);

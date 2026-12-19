@@ -58,7 +58,7 @@ pub fn parse(args: Vec<OsString>, cwd: &Path) -> Result<Command, String> {
                 "--version" => return Ok(Command::Version),
                 "--headless-decode" => decode_only = Some(it.next().ok_or("--headless-decode needs a file")?),
                 "--json" => json = true,
-                "--render" => render = Some(it.next().ok_or("--render needs a file to write, like out.png")?),
+                "--render" => render = Some(it.next().filter(|v| !v.as_bytes().starts_with(b"--")).ok_or("--render needs a file to write, like out.png")?),
                 "--size" => {
                     let v = it.next().ok_or("--size needs WxH")?;
                     let v = v.to_string_lossy();
@@ -298,6 +298,7 @@ mod tests {
         assert_eq!((opening.files, out, size), (vec![r.join("p.png")], r.join("out.png"), Some((640, 480))));
         for (bad, why) in [
             (&["--render"][..], "needs a file"),
+            (&["--render", "--size", "9x9", "p.png"], "needs a file"),
             (&["--render", "p.png"], "Usage"),
             (&["--render", "out.png", "--size", "full", "p.png"], "in pixels"),
             (&["--render", "out.png", "--headless-decode", "p.png"], "don't go together"),

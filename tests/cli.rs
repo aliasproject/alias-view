@@ -296,6 +296,8 @@ fn render_draws_the_window_to_a_png_with_no_display() {
     // With no size, the window it would open: no smaller than the smallest.
     assert_eq!(render(&s, &["out.png", "blue.png"]).0, Some(0));
     assert_eq!((read_png(&s.path("out.png")).0, read_png(&s.path("out.png")).1), (560, 420));
+    // The size the app starts at, before it has a window.
+    assert_eq!(render(&s, &["out.png", "--size", "1x1", "blue.png"]).0, Some(0));
     // The theme in use.
     std::fs::create_dir_all(s.path(".local/state/aliasos/current/theme")).unwrap();
     std::fs::write(s.path(".local/state/aliasos/current/theme/colors.toml"), "background = \"#102030\"\nforeground = \"#ffffff\"\n").unwrap();
@@ -313,7 +315,8 @@ fn render_says_what_it_cant_draw_and_never_writes_over_the_picture() {
     write_png(&s.path("a.png"), 8, 8);
     let before = std::fs::read(s.path("a.png")).unwrap();
     std::os::unix::fs::symlink(s.path("a.png"), s.path("link.png")).unwrap();
-    for out in ["a.png", "./a.png", "link.png"] {
+    std::fs::hard_link(s.path("a.png"), s.path("hard.png")).unwrap();
+    for out in ["a.png", "./a.png", "link.png", "hard.png"] {
         let (code, err) = render(&s, &[out, "a.png"]);
         assert!(code == Some(1) && err.contains("the picture itself"), "{code:?} {err}");
         assert_eq!(std::fs::read(s.path("a.png")).unwrap(), before);
