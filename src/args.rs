@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::decode::is_picture_name;
 use crate::sort::natural_cmp;
 
-pub const USAGE: &str = "Usage: alias-view FILE...\n       alias-view FOLDER\n\nShows pictures and plays videos and songs. One file opens with the rest of its\nfolder; several files are shown in the order given; a folder opens at its first file.\n";
+pub const USAGE: &str = "Usage: alias-view FILE...\n       alias-view FOLDER\n\nShows pictures and plays videos and songs. One file opens with the rest of its\nfolder; several files are shown in the order given; a folder opens at its first file.\n\nWithout a window:\n  --render OUT.png [--size WxH] FILE          draw the window to a PNG\n  --headless-decode FILE [--size WxH|full] [--thumbnail N] [--json]\n                                              decode it and say how it went\n";
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -18,6 +18,13 @@ pub enum Command {
         size: Option<(u32, u32)>,
         full: bool,
         thumbnail: Option<u32>,
+        json: bool,
+    },
+    /// Draws the view with no window, at `size` pixels, into a PNG at `out`.
+    Render {
+        opening: Opening,
+        out: PathBuf,
+        size: Option<(u32, u32)>,
     },
     Help,
     Version,
@@ -39,6 +46,8 @@ pub fn parse(args: Vec<OsString>, cwd: &Path) -> Result<Command, String> {
     let mut size = None;
     let mut full = false;
     let mut thumbnail = None;
+    let mut json = false;
+    let mut render = None;
     let mut end_of_options = false;
     while let Some(a) = it.next() {
         let s = a.to_string_lossy();
@@ -48,6 +57,8 @@ pub fn parse(args: Vec<OsString>, cwd: &Path) -> Result<Command, String> {
                 "-h" | "--help" => return Ok(Command::Help),
                 "--version" => return Ok(Command::Version),
                 "--headless-decode" => decode_only = Some(it.next().ok_or("--headless-decode needs a file")?),
+                "--json" => json = true,
+                "--render" => render = Some(it.next().filter(|v| !v.as_bytes().starts_with(b"--")).ok_or("--render needs a file to write, like out.png")?),
                 "--size" => {
                     let v = it.next().ok_or("--size needs WxH")?;
                     let v = v.to_string_lossy();
@@ -67,9 +78,29 @@ pub fn parse(args: Vec<OsString>, cwd: &Path) -> Result<Command, String> {
         }
         paths.push(absolute(cwd, Path::new(&a)));
     }
-    if let Some(file) = decode_only {
-        return Ok(Command::HeadlessDecode { file: absolute(cwd, Path::new(&file)), size, full, thumbnail });
+    if decode_only.is_some() && render.is_some() {
+        return Err("--headless-decode and --render don't go together".into());
     }
+    if let Some(file) = decode_only {
+        return Ok(Command::HeadlessDecode { file: absolute(cwd, Path::new(&file)), size, full, thumbnail, json });
+    }
+    if json {
+        return Err("--json goes with --headless-decode".into());
+    }
+    if let Some(out) = render {
+        if full || thumbnail.is_some() {
+            return Err("--render takes a --size in pixels, like 1280x800".into());
+        }
+        return match open(paths)? {
+            Command::View(opening) => Ok(Command::Render { opening, out: absolute(cwd, Path::new(&out)), size }),
+            other => Ok(other),
+        };
+    }
+    open(paths)
+}
+
+/// The files to show for the paths given.
+fn open(mut paths: Vec<PathBuf>) -> Result<Command, String> {
     if paths.is_empty() {
         return Err(USAGE.to_string());
     }
@@ -247,15 +278,36 @@ mod tests {
         assert_eq!(parse(os(&["--version"]), Path::new("/")).unwrap(), Command::Version);
         assert_eq!(
             parse(os(&["--headless-decode", "p.jpg", "--size", "1920x1080"]), Path::new("/w")).unwrap(),
-            Command::HeadlessDecode { file: "/w/p.jpg".into(), size: Some((1920, 1080)), full: false, thumbnail: None }
+            Command::HeadlessDecode { file: "/w/p.jpg".into(), size: Some((1920, 1080)), full: false, thumbnail: None, json: false }
         );
-        assert_eq!(parse(os(&["--headless-decode", "/p.jpg", "--size", "full"]), Path::new("/w")).unwrap(), Command::HeadlessDecode { file: "/p.jpg".into(), size: None, full: true, thumbnail: None });
+        assert_eq!(
+            parse(os(&["--headless-decode", "/p.jpg", "--size", "full"]), Path::new("/w")).unwrap(),
+            Command::HeadlessDecode { file: "/p.jpg".into(), size: None, full: true, thumbnail: None, json: false }
+        );
         assert!(parse(os(&["--headless-decode", "p.jpg", "--size", "0x5"]), Path::new("/")).is_err());
         assert!(parse(os(&["--headless-decode"]), Path::new("/")).is_err());
         assert_eq!(
             parse(os(&["--headless-decode", "/p.jpg", "--thumbnail", "256"]), Path::new("/")).unwrap(),
-            Command::HeadlessDecode { file: "/p.jpg".into(), size: None, full: false, thumbnail: Some(256) }
+            Command::HeadlessDecode { file: "/p.jpg".into(), size: None, full: false, thumbnail: Some(256), json: false }
         );
+        assert!(matches!(parse(os(&["--headless-decode", "/p.jpg", "--json"]), Path::new("/")).unwrap(), Command::HeadlessDecode { json: true, .. }));
+        // --render draws what a window would open, and needs both its files.
+        let r = scratch("render");
+        std::fs::write(r.join("p.png"), b"x").unwrap();
+        let Command::Render { opening, out, size } = parse(os(&["--render", "out.png", "--size", "640x480", "p.png"]), &r).unwrap() else { panic!() };
+        assert_eq!((opening.files, out, size), (vec![r.join("p.png")], r.join("out.png"), Some((640, 480))));
+        for (bad, why) in [
+            (&["--render"][..], "needs a file"),
+            (&["--render", "--size", "9x9", "p.png"], "needs a file"),
+            (&["--render", "p.png"], "Usage"),
+            (&["--render", "out.png", "--size", "full", "p.png"], "in pixels"),
+            (&["--render", "out.png", "--headless-decode", "p.png"], "don't go together"),
+            (&["--json", "p.png"], "--headless-decode"),
+        ] {
+            let e = parse(os(bad), &r).unwrap_err();
+            assert!(e.contains(why), "{bad:?}: {e}");
+        }
+        let _ = std::fs::remove_dir_all(&r);
         let d = scratch("dash");
         std::fs::write(d.join("-odd.png"), b"x").unwrap();
         let Command::View(o) = parse(os(&["--", "-odd.png"]), &d).unwrap() else { panic!() };

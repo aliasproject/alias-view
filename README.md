@@ -12,6 +12,17 @@ aliasOS's file manager.
 The window floats, sized to the picture within 80% of the screen, and its first frame
 already has the picture in it.
 
+With no window, for tests and scripts:
+
+    alias-view --render OUT.png [--size WxH] FILE        # the window, drawn to a PNG
+    alias-view --headless-decode FILE [--size WxH|full] [--thumbnail N] [--json]
+
+`--render` draws the real view in the theme in use, `WxH` pixels big (or as big as the window
+would be on a 1920x1080 screen). A picture that can't be shown gives a PNG of the window saying
+why, the reason on stderr and exit code 1; videos and songs need a window. `--headless-decode`
+says how long a decode took and what came out. With `--json` that's one JSON object, with
+`"ok": false` and an `error` when it fails.
+
 ## Keys
 
 | Keys | What they do |
@@ -267,6 +278,7 @@ that the list matches what the viewer derives (`cargo test`).
 ## Layout
 
     src/main.rs            startup, the event loop, --headless-decode
+    src/offscreen.rs       --render, and --headless-decode's report
     src/app.rs             state, keys, pointer, drawing the frame
     src/wl.rs              Wayland: window, input, buffers, clipboard (from Gannet)
     src/decode/jpeg.rs     the parallel baseline JPEG decoder
