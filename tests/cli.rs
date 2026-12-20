@@ -81,6 +81,13 @@ fn write_jpeg(path: &Path, w: u32, h: u32, exif: Option<&[u8]>) {
     std::fs::write(path, out).unwrap();
 }
 
+/// A PNG all one colour.
+fn write_plain_png(path: &Path, w: u32, h: u32, rgb: [u8; 3]) {
+    let mut e = png::Encoder::new(std::fs::File::create(path).unwrap(), w, h);
+    e.set_color(png::ColorType::Rgb);
+    e.write_header().unwrap().write_image_data(&rgb.repeat((w * h) as usize)).unwrap();
+}
+
 fn write_png(path: &Path, w: u32, h: u32) {
     let f = std::fs::File::create(path).unwrap();
     let mut e = png::Encoder::new(f, w, h);
@@ -182,6 +189,88 @@ fn every_format_decodes_at_window_size_full_size_and_as_a_thumbnail() {
     }
     let d = decode(&s.path("a.ico"), &["--size", "1920x1080"]).unwrap();
     assert_eq!((d.w, d.h, d.format.as_str()), (256, 256, "ICO"), "a small picture is never enlarged");
+}
+
+/// `--render`, with scratch folders and nothing to draw on but the file.
+fn render(s: &Scratch, args: &[&str]) -> (Option<i32>, String) {
+    let mut c = Command::new(BIN);
+    c.arg("--render").args(args).current_dir(&s.0).env_remove("WAYLAND_DISPLAY").env_remove("WAYLAND_SOCKET").env("XDG_RUNTIME_DIR", &s.0);
+    c.env("HOME", &s.0).env_remove("XDG_CONFIG_HOME").env_remove("XDG_STATE_HOME").env("XDG_CACHE_HOME", s.path("cache"));
+    let out = c.output().unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+fn read_png(path: &Path) -> (u32, u32, Vec<[u8; 3]>) {
+    let mut r = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap())).read_info().unwrap();
+    let mut buf = vec![0; r.output_buffer_size().unwrap()];
+    let i = r.next_frame(&mut buf).unwrap();
+    assert_eq!(i.color_type, png::ColorType::Rgb);
+    (i.width, i.height, buf.chunks(3).map(|c| [c[0], c[1], c[2]]).collect())
+}
+
+#[test]
+fn render_draws_the_window_to_a_png_with_no_display() {
+    let s = Scratch::new("render");
+    // Twice as wide as high, plain blue: the light theme's background shows above and below.
+    write_plain_png(&s.path("blue.png"), 200, 100, [0, 0, 255]);
+    assert_eq!(render(&s, &["out.png", "--size", "100x100", "blue.png"]), (Some(0), String::new()));
+    let (w, h, px) = read_png(&s.path("out.png"));
+    let at = |x: usize, y: usize| px[y * 100 + x];
+    assert_eq!((w, h), (100, 100));
+    assert_eq!((at(50, 50), at(0, 30), at(99, 70)), ([0, 0, 255], [0, 0, 255], [0, 0, 255]), "the picture, as wide as the window");
+    assert_eq!((at(50, 5), at(50, 95)), ([0xfa; 3], [0xfa; 3]), "the window around it");
+    // With no size, the window it would open: no smaller than the smallest.
+    assert_eq!(render(&s, &["out.png", "blue.png"]).0, Some(0));
+    assert_eq!((read_png(&s.path("out.png")).0, read_png(&s.path("out.png")).1), (560, 420));
+    // The size the app starts at, before it has a window.
+    assert_eq!(render(&s, &["out.png", "--size", "1x1", "blue.png"]).0, Some(0));
+    // The theme in use.
+    std::fs::create_dir_all(s.path(".local/state/aliasos/current/theme")).unwrap();
+    std::fs::write(s.path(".local/state/aliasos/current/theme/colors.toml"), "background = \"#102030\"\nforeground = \"#ffffff\"\n").unwrap();
+    assert_eq!(render(&s, &["out.png", "--size", "100x100", "blue.png"]).0, Some(0));
+    assert_eq!(read_png(&s.path("out.png")).2[0], [0x10, 0x20, 0x30]);
+}
+
+#[test]
+fn render_says_what_it_cant_draw_and_never_writes_over_the_picture() {
+    let s = Scratch::new("render-errors");
+    std::fs::write(s.path("broken.png"), b"\x89PNG\r\n\x1a\nnope").unwrap();
+    let (code, err) = render(&s, &["out.png", "--size", "300x200", "broken.png"]);
+    assert!(code == Some(1) && err.contains("broken.png"), "{code:?} {err}");
+    assert_eq!(read_png(&s.path("out.png")).0, 300, "the window saying why");
+    write_png(&s.path("a.png"), 8, 8);
+    let before = std::fs::read(s.path("a.png")).unwrap();
+    std::os::unix::fs::symlink(s.path("a.png"), s.path("link.png")).unwrap();
+    std::fs::hard_link(s.path("a.png"), s.path("hard.png")).unwrap();
+    for out in ["a.png", "./a.png", "link.png", "hard.png"] {
+        let (code, err) = render(&s, &[out, "a.png"]);
+        assert!(code == Some(1) && err.contains("the picture itself"), "{code:?} {err}");
+        assert_eq!(std::fs::read(s.path("a.png")).unwrap(), before);
+    }
+    std::fs::write(s.path("clip.mp4"), b"x").unwrap();
+    assert!(render(&s, &["out2.png", "clip.mp4"]).1.contains("need a window"));
+    let (code, err) = render(&s, &["out2.png", "--size", "100000x100000", "a.png"]);
+    assert!(code == Some(1) && err.contains("limit"), "{err}");
+    assert!(!s.path("out2.png").exists());
+    assert_eq!(render(&s, &["no/such/folder/out.png", "a.png"]).0, Some(1));
+}
+
+#[test]
+fn a_decode_can_be_told_as_json() {
+    let s = Scratch::new("json");
+    write_png(&s.path("a \"b\".png"), 40, 20);
+    std::fs::write(s.path("broken.png"), b"nope").unwrap();
+    let run = |name: &str| {
+        let out = Command::new(BIN).arg("--headless-decode").arg(s.path(name)).args(["--size", "full", "--json"]).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (code, text) = run("a \"b\".png");
+    assert_eq!(code, Some(0));
+    let start = format!(r#"{{"file":"{}/a \"b\".png","ok":true,"format":"PNG","animated":false,"source":{{"width":40,"height":20}},"decoded":{{"width":40,"height":20}},"ms":"#, s.0.display());
+    assert!(text.starts_with(&start) && text.ends_with("}\n") && text.contains(r#","rss_kb":"#) && text.contains(r#","peak_kb":"#), "{text}");
+    let (code, text) = run("broken.png");
+    assert_eq!(code, Some(1));
+    assert!(text.contains(r#"broken.png","ok":false,"error":""#), "{text}");
 }
 
 #[test]

@@ -16,6 +16,7 @@ mod decode;
 mod exif;
 mod loader;
 mod mpris;
+mod offscreen;
 mod pixels;
 mod player;
 mod power;
@@ -102,7 +103,14 @@ fn main() {
             println!("alias-view {}", env!("CARGO_PKG_VERSION"));
             0
         }
-        Ok(Command::HeadlessDecode { file, size, full, thumbnail }) => headless(&file, size, full, thumbnail),
+        Ok(Command::HeadlessDecode { file, size, full, thumbnail, json }) => headless(&file, size, full, thumbnail, json),
+        Ok(Command::Render { opening, out, size }) => match offscreen::render(opening, &out, size, threads()) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("alias-view: {e}");
+                1
+            }
+        },
         Ok(Command::View(o)) => run(o),
         Err(msg) => {
             eprintln!("alias-view: {}", msg.trim_end());
@@ -133,7 +141,7 @@ pub fn window_for(img: (u32, u32), screen: (i32, i32), scale: f64) -> (i32, i32)
 
 /// `--headless-decode`: decodes as the window would on a screen of `size`, and says how
 /// long it took and how much memory it used.
-fn headless(file: &std::path::Path, size: Option<(u32, u32)>, full: bool, thumbnail: Option<u32>) -> i32 {
+fn headless(file: &std::path::Path, size: Option<(u32, u32)>, full: bool, thumbnail: Option<u32>, json: bool) -> i32 {
     let t = Instant::now();
     let result = decode::decode_with(file, threads(), |info| {
         if full {
@@ -152,18 +160,22 @@ fn headless(file: &std::path::Path, size: Option<(u32, u32)>, full: bool, thumbn
             let (rss, peak) = memory();
             // A helper process's peak, for the formats decoded in one.
             let helper = decode::heif::HELPER_PEAK_KB.load(std::sync::atomic::Ordering::Relaxed);
-            println!(
-                "decoded={}x{} ms={ms:.1} rss_kb={rss} peak_kb={} format={} source={}x{}",
-                d.pixels.w,
-                d.pixels.h,
-                peak.max(helper),
-                d.info.format.map_or("?", |f| f.name()).replace(' ', "_"),
-                d.info.width,
-                d.info.height
-            );
+            let r = offscreen::Report {
+                decoded: (d.pixels.w, d.pixels.h),
+                source: (d.info.width, d.info.height),
+                format: d.info.format.map_or("?", |f| f.name()),
+                animated: d.info.animated,
+                ms,
+                rss_kb: rss,
+                peak_kb: peak.max(helper),
+            };
+            println!("{}", if json { r.json(file) } else { r.text() });
             0
         }
         Err(e) => {
+            if json {
+                println!("{}", offscreen::error_json(file, &e));
+            }
             eprintln!("alias-view: can't decode {}: {e}", file.display());
             1
         }
