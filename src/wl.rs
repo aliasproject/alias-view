@@ -783,9 +783,16 @@ impl Wl {
     }
 
     /// Puts data on the clipboard and serves it until another program takes over.
-    /// Needs a recent input serial, which it has after a key press.
-    pub fn set_clipboard(&mut self, offer: Offer) -> bool {
-        let (Some(m), Some(d)) = (&self.state.data_manager, &self.state.data_device) else { return false };
+    /// Needs a recent input serial, which it has after a key press, or once the window has
+    /// had the keyboard. Without one the compositor would drop the offer without a word.
+    /// An error says why it couldn't.
+    pub fn set_clipboard(&mut self, offer: Offer) -> Result<(), &'static str> {
+        let (Some(m), Some(d)) = (&self.state.data_manager, &self.state.data_device) else {
+            return Err("This desktop has no clipboard for Alias View to use");
+        };
+        if self.state.input_serial == 0 {
+            return Err("Can't copy until this window has had the keyboard");
+        }
         let source = m.create_data_source(&self.qh, ());
         for (mime, _) in &offer.mimes {
             source.offer(mime.clone());
@@ -795,7 +802,7 @@ impl Wl {
             old.destroy();
         }
         self.state.offer = Some(Arc::new(offer));
-        true
+        Ok(())
     }
 }
 

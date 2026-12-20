@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use xkbcommon::xkb::keysyms as k;
 
-use crate::a11y::{self, Snapshot};
+use crate::a11y::{self, ActionSnap, Do, Snapshot};
 use crate::canvas::{Canvas, Rect};
 use crate::clock;
 use crate::decode::anim::{Next, Player};
@@ -119,6 +119,8 @@ pub struct App {
     last_click: Option<Instant>,
     /// Full screen was asked for where the Wayland connection isn't at hand.
     toggle_fullscreen: bool,
+    /// A copy was asked for there too.
+    copy_asked: bool,
     /// The video or song the grid closed, where it was, and whether it was playing, to
     /// pick up from there when it opens again.
     resume: Option<(PathBuf, f64, bool)>,
@@ -183,6 +185,7 @@ impl App {
             seek_said_at: None,
             last_click: None,
             toggle_fullscreen: false,
+            copy_asked: false,
             resume: None,
             fullscreen: false,
             track: 0,
@@ -264,6 +267,8 @@ impl App {
             self.grid_follow();
         }
         if changed {
+            // Where the picture is, and the zoom that fits it.
+            self.a11y_dirty = true;
             self.overlay_all();
             // The bar moved; the pointer may be on it now, or no longer.
             self.refresh_hover();
@@ -599,6 +604,8 @@ impl App {
             Next::Ended => {
                 // The last frame stays up, and the timer stops for good.
                 e.anim = None;
+                // Nothing left to play or pause.
+                self.a11y_dirty = true;
                 self.anim_due = None;
                 self.anim_waiting = false;
                 return;
@@ -860,9 +867,7 @@ impl App {
             return;
         }
         if utf8 == "?" {
-            self.show_help = !self.show_help;
-            self.redraw_overlays();
-            self.a11y_dirty = true;
+            self.toggle_help();
             return;
         }
         if self.grid.is_some() && self.grid_key(sym) {
@@ -871,57 +876,83 @@ impl App {
         if self.media_key(wl, sym, mods.shift) {
             return;
         }
-        let img = self.img();
-        let zoomed = img.is_some_and(|img| self.view.zoomed(img, self.win));
-        let step = (64.0 * self.scale).max(self.win.0.min(self.win.1) as f64 / 10.0);
+        let zoomed = self.zoomed();
         match sym {
-            k::KEY_Escape => {
-                if self.show_help || self.show_info {
-                    self.show_help = false;
-                    self.show_info = false;
-                    self.redraw_overlays();
-                    self.a11y_dirty = true;
-                } else if zoomed {
-                    self.fit();
-                } else {
-                    self.quit = true;
-                }
-            }
+            k::KEY_Escape => self.back_out(),
             k::KEY_q => self.quit = true,
             k::KEY_Right | k::KEY_Left | k::KEY_Up | k::KEY_Down if zoomed => {
-                let (dx, dy) = match sym {
-                    k::KEY_Right => (-step, 0.0),
-                    k::KEY_Left => (step, 0.0),
-                    k::KEY_Up => (0.0, step),
-                    _ => (0.0, -step),
+                let (right, down) = match sym {
+                    k::KEY_Right => (1.0, 0.0),
+                    k::KEY_Left => (-1.0, 0.0),
+                    k::KEY_Up => (0.0, -1.0),
+                    _ => (0.0, 1.0),
                 };
-                if let Some(img) = img {
-                    self.view.pan(dx, dy, img, self.win);
-                    self.after_view_change();
-                }
+                self.pan_step(right, down);
             }
             k::KEY_Right | k::KEY_Page_Down | k::KEY_n | k::KEY_KP_Page_Down => self.step(1, repeat),
             k::KEY_Left | k::KEY_Page_Up | k::KEY_p | k::KEY_KP_Page_Up => self.step(-1, repeat),
             k::KEY_Home | k::KEY_KP_Home => self.go(0),
-            k::KEY_End | k::KEY_KP_End => self.go(self.files.len().saturating_sub(1)),
+            k::KEY_End | k::KEY_KP_End => self.go_last(),
             k::KEY_plus | k::KEY_equal | k::KEY_KP_Add => self.zoom_by(view::STEP, Some(self.pointer)),
             k::KEY_minus | k::KEY_KP_Subtract => self.zoom_by(1.0 / view::STEP, Some(self.pointer)),
             k::KEY_0 | k::KEY_KP_0 => self.fit(),
-            k::KEY_1 | k::KEY_KP_1 => {
-                if let Some(img) = img {
-                    self.view.set_zoom(1.0, img, self.win);
-                    self.after_view_change();
-                }
-            }
+            k::KEY_1 | k::KEY_KP_1 => self.actual_size(),
             k::KEY_space => self.toggle_play(),
             k::KEY_g => self.toggle_grid(),
-            k::KEY_i => {
-                self.show_info = !self.show_info;
-                self.redraw_overlays();
-                self.a11y_dirty = true;
-            }
+            k::KEY_i => self.toggle_info(),
             k::KEY_Delete | k::KEY_KP_Delete => self.trash_current(),
             _ => {}
+        }
+    }
+
+    fn toggle_info(&mut self) {
+        self.show_info = !self.show_info;
+        self.redraw_overlays();
+        self.a11y_dirty = true;
+    }
+
+    fn toggle_help(&mut self) {
+        self.show_help = !self.show_help;
+        self.redraw_overlays();
+        self.a11y_dirty = true;
+    }
+
+    /// Escape: closes a panel, leaves zoom, or quits.
+    fn back_out(&mut self) {
+        if self.show_help || self.show_info {
+            self.show_help = false;
+            self.show_info = false;
+            self.redraw_overlays();
+            self.a11y_dirty = true;
+        } else if self.zoomed() {
+            self.fit();
+        } else {
+            self.quit = true;
+        }
+    }
+
+    /// Zoomed in past fitting, so there's something to move around.
+    fn zoomed(&self) -> bool {
+        self.img().is_some_and(|img| self.view.zoomed(img, self.win))
+    }
+
+    /// Moves the view over a zoomed picture by one arrow key's worth.
+    fn pan_step(&mut self, right: f64, down: f64) {
+        let step = (64.0 * self.scale).max(self.win.0.min(self.win.1) as f64 / 10.0);
+        if let Some(img) = self.img() {
+            self.view.pan(-right * step, -down * step, img, self.win);
+            self.after_view_change();
+        }
+    }
+
+    fn go_last(&mut self) {
+        self.go(self.files.len().saturating_sub(1));
+    }
+
+    fn actual_size(&mut self) {
+        if let Some(img) = self.img() {
+            self.view.set_zoom(1.0, img, self.win);
+            self.after_view_change();
         }
     }
 
@@ -1146,13 +1177,12 @@ impl App {
         }
         if let (true, Err(why)) = (mimes.is_empty(), &whole) {
             self.toast(format!("Can't copy {name}: {why}"));
-        } else if wl.set_clipboard(Offer { mimes }) {
-            self.toast(match whole {
-                Ok(()) => format!("Copied {name}"),
-                Err(why) => format!("Copied {name} as the file only: {why}"),
-            });
         } else {
-            self.toast("This desktop has no clipboard for Alias View to use");
+            self.toast(match (wl.set_clipboard(Offer { mimes }), whole) {
+                (Err(why), _) => why.into(),
+                (Ok(()), Ok(())) => format!("Copied {name}"),
+                (Ok(()), Err(why)) => format!("Copied {name} as the file only: {why}"),
+            });
         }
     }
 
@@ -1404,6 +1434,8 @@ impl App {
             title: &title,
             picture,
             bounds,
+            zoom: self.zoom_text(),
+            actions: self.viewer_actions(),
             info: self.show_info.then(|| self.info_rows()),
             help: self.show_help.then(|| keys.to_vec()),
             grid: self.grid.as_ref().map(|g| (self.files.iter().map(|p| Self::name_of(p)).collect(), g.focus)),
@@ -1417,6 +1449,85 @@ impl App {
         a11y::tree(&snap)
     }
 
+    /// What the picture node says of the zoom, once the picture shows.
+    fn zoom_text(&self) -> Option<String> {
+        if self.grid.is_some() || self.media.is_some() || self.current()?.screen.is_none() {
+            return None;
+        }
+        self.img()?;
+        Some(format!("Zoom {:.0}%, {}", self.view.zoom * 100.0, if self.zoomed() { "zoomed in" } else { "fitted to the window" }))
+    }
+
+    /// The keys with no control of their own, as buttons for a screen reader or an agent:
+    /// those the view open now takes. The grid's tiles and the player's bar are controls
+    /// already.
+    fn viewer_actions(&self) -> Vec<ActionSnap> {
+        let (grid, media) = (self.grid.is_some(), self.media.is_some());
+        let (files, img) = (!self.files.is_empty(), self.img().is_some());
+        let picture = !grid && !media;
+        let list = Do::ALL.into_iter().filter_map(|what| {
+            let (here, enabled, on) = match what {
+                Do::Next | Do::Previous | Do::First | Do::Last => (picture, files, None),
+                Do::ZoomIn | Do::ZoomOut | Do::Fit | Do::ActualSize => (picture, img, None),
+                Do::MoveLeft | Do::MoveRight | Do::MoveUp | Do::MoveDown => (picture, self.zoomed(), None),
+                Do::PlayAnimation => {
+                    let moves = self.current().is_some_and(|p| p.anim.is_some());
+                    (picture, moves, Some(moves && self.playing))
+                }
+                Do::Grid => (true, true, Some(grid)),
+                Do::Info => (picture, true, Some(self.show_info)),
+                Do::Copy => (true, files, None),
+                Do::Trash => (!grid, files, None),
+                Do::PutBack => (true, !self.trashed.is_empty(), None),
+                Do::SayPosition => (media && !grid, true, None),
+                Do::Keys => (true, true, Some(self.show_help)),
+                Do::Back | Do::Quit => (true, true, None),
+            };
+            here.then_some(ActionSnap { what, enabled, on })
+        });
+        list.collect()
+    }
+
+    /// Does what the key does.
+    fn perform(&mut self, what: Do) {
+        // As any key does over a video.
+        self.poke_controls(clock::now());
+        match what {
+            Do::Next => self.step(1, false),
+            Do::Previous => self.step(-1, false),
+            Do::First => self.go(0),
+            Do::Last => self.go_last(),
+            // About the middle: the pointer has no part in this.
+            Do::ZoomIn => self.zoom_by(view::STEP, None),
+            Do::ZoomOut => self.zoom_by(1.0 / view::STEP, None),
+            Do::Fit => self.fit(),
+            Do::ActualSize => self.actual_size(),
+            Do::MoveLeft => self.pan_step(-1.0, 0.0),
+            Do::MoveRight => self.pan_step(1.0, 0.0),
+            Do::MoveUp => self.pan_step(0.0, -1.0),
+            Do::MoveDown => self.pan_step(0.0, 1.0),
+            Do::PlayAnimation => self.toggle_play(),
+            Do::Grid => self.toggle_grid(),
+            Do::Info => self.toggle_info(),
+            Do::Copy => self.copy_asked = true,
+            Do::Trash => self.trash_current(),
+            Do::PutBack => self.undo_trash(),
+            Do::SayPosition => self.say_position(),
+            Do::Keys => self.toggle_help(),
+            Do::Back if self.grid.is_some() => self.toggle_grid(),
+            Do::Back if self.fullscreen && !(self.show_help || self.show_info) => self.toggle_fullscreen = true,
+            Do::Back => self.back_out(),
+            Do::Quit => self.quit = true,
+        }
+    }
+
+    /// Copies if an action asked for it: `copy` needs the Wayland connection.
+    pub fn copy_if_asked(&mut self, wl: &mut Wl) {
+        if std::mem::take(&mut self.copy_asked) {
+            self.copy(wl);
+        }
+    }
+
     pub fn a11y_action(&mut self, req: accesskit::ActionRequest) {
         if self.player_action(&req) {
             return;
@@ -1425,6 +1536,13 @@ impl App {
             if let (accesskit::Action::SetValue, Some(accesskit::ActionData::NumericValue(secs))) = (req.action, &req.data) {
                 clock::advance_to(*secs);
                 self.a11y_dirty = true;
+            }
+            return;
+        }
+        if let Some(what) = Do::from_id(req.target_node) {
+            // Only what's offered now: a press can come just after the view changed.
+            if req.action == accesskit::Action::Click && self.viewer_actions().iter().any(|a| a.what == what && a.enabled) {
+                self.perform(what);
             }
             return;
         }
@@ -1630,6 +1748,186 @@ mod tests {
         two.step(1, false);
         two.step(1, false);
         assert!(two.a11y_dirty, "the second wrap wasn't announced");
+    }
+
+    /// Presses a node as a screen reader or an agent does.
+    fn press(a: &mut App, id: accesskit::NodeId) {
+        a.a11y_action(accesskit::ActionRequest { action: accesskit::Action::Click, target_tree: accesskit::TreeId::ROOT, target_node: id, data: None });
+    }
+
+    /// What the tree offers: each button that can be pressed, by name.
+    fn offered(a: &mut App) -> Vec<(String, accesskit::NodeId)> {
+        let t = a.snapshot_tree();
+        t.nodes.iter().filter(|(_, n)| n.supports_action(accesskit::Action::Click) && !n.is_disabled()).filter_map(|(id, n)| Some((n.label()?.to_string(), *id))).collect()
+    }
+
+    /// A viewer on the first of three pictures, 600x600 in a 400x300 window, shown.
+    fn showing() -> App {
+        let mut a = app(&["/nowhere/a.png", "/nowhere/b.png", "/nowhere/c.png"]);
+        for f in a.files.clone() {
+            let e = a.pictures.entry(f).or_default();
+            e.info = Some(Info { width: 600, height: 600, ..Default::default() });
+            e.screen = Some(Pixels::new(300, 300, true).unwrap());
+            e.zoom_asked = true;
+        }
+        a.fit();
+        a
+    }
+
+    /// Every row of both key lists, with what in the tree does the same. A new key fails
+    /// this until it's here, and what's here has to be in the tree.
+    #[test]
+    fn every_key_in_the_lists_has_an_action_in_the_tree() {
+        let picture: &[(&str, &[&str])] = &[
+            ("Right, PgDn, n", &["Next picture"]),
+            ("Left, PgUp, p", &["Previous picture"]),
+            ("Home, End", &["First picture", "Last picture"]),
+            ("+, -, wheel", &["Zoom in", "Zoom out"]),
+            ("0, 1", &["Fit to the window", "Actual size"]),
+            ("Arrows, drag", &["Move left", "Move right", "Move up", "Move down"]),
+            ("Space", &["Play animation"]),
+            ("g, Enter", &["Folder grid"]),
+            ("i", &["Picture info"]),
+            ("Ctrl+C", &["Copy"]),
+            ("Delete, Ctrl+Z", &["Move to the Trash", "Put back from the Trash"]),
+            ("?", &["Keys"]),
+            ("Esc, q", &["Back out", "Quit"]),
+        ];
+        assert_eq!(picture.iter().map(|r| r.0).collect::<Vec<_>>(), ui::KEYS.iter().map(|r| r.0).collect::<Vec<_>>());
+        let mut a = showing();
+        // Everything applies: zoomed in, animated, and something trashed.
+        a.actual_size();
+        let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+        a.pictures.get_mut(Path::new("/nowhere/a.png")).unwrap().anim = Some(Player::from_channel(rx, Duration::from_millis(10)));
+        let gone = PathBuf::from("/nowhere/gone.png");
+        a.trashed.push((Trashed { original: gone.clone(), back_to: gone.clone(), file: gone.clone(), info: gone }, 0));
+        let names: Vec<_> = offered(&mut a).into_iter().map(|(n, _)| n).collect();
+        for (key, actions) in picture {
+            for want in *actions {
+                assert!(names.iter().any(|n| n == want), "{key}: no {want} in {names:?}");
+            }
+        }
+        // Enter, in the grid: each tile opens.
+        press(&mut a, Do::Grid.id());
+        assert!(offered(&mut a).iter().any(|(_, id)| *id == a11y::tile_id(2)));
+
+        // A slider's value does what its keys do.
+        let player: &[(&str, &[&str])] = &[
+            ("Space, k", &["Play"]),
+            ("Left, Right", &["Position"]),
+            ("Up, Down", &["Volume"]),
+            ("m", &["Mute"]),
+            ("f, double-click", &["Full screen"]),
+            ("n, PgDn / p, PgUp", &["Next: b.mp4", "Previous: b.mp4"]),
+            ("Home", &["Position"]),
+            ("t", &["Say the position"]),
+            ("Tab", &["Play", "Position"]),
+            ("?", &["Keys"]),
+            ("Esc, q", &["Back out", "Quit"]),
+        ];
+        assert_eq!(player.iter().map(|r| r.0).collect::<Vec<_>>(), ui::PLAYER_KEYS.iter().map(|r| r.0).collect::<Vec<_>>());
+        let mut a = app(&["/nowhere/a.mp4", "/nowhere/b.mp4"]);
+        // The smallest window: the whole bar still fits it.
+        a.resize(crate::tokens::size::MIN_WINDOW_WIDTH as u32, crate::tokens::size::MIN_WINDOW_HEIGHT as u32, 1.0);
+        a.media = Some(Media::failed("/nowhere/a.mp4".into(), player::Kind::Video, String::new()));
+        let t = a.snapshot_tree();
+        for (key, actions) in player {
+            for want in *actions {
+                let n = t.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some(want)).unwrap_or_else(|| panic!("{key}: no {want}"));
+                let does = if n.role() == accesskit::Role::Slider { accesskit::Action::SetValue } else { accesskit::Action::Click };
+                assert!(n.supports_action(does) && !n.is_disabled(), "{key}: {want} can't be pressed");
+                assert!(*key != "Tab" || n.supports_action(accesskit::Action::Focus));
+            }
+        }
+    }
+
+    #[test]
+    fn each_action_does_what_its_key_does() {
+        let mut a = showing();
+        let mut go = |what: Do, cur: usize| {
+            press(&mut a, what.id());
+            assert_eq!(a.cur, cur, "{what:?}");
+        };
+        go(Do::Next, 1);
+        go(Do::Previous, 0);
+        go(Do::Last, 2);
+        go(Do::First, 0);
+        let mut a = showing();
+        press(&mut a, Do::ZoomIn.id());
+        assert!((a.view.zoom - 0.5 * view::STEP).abs() < 1e-9, "{}", a.view.zoom);
+        press(&mut a, Do::ZoomOut.id());
+        assert!(a.view.fit);
+        press(&mut a, Do::ActualSize.id());
+        assert_eq!(a.view.zoom, 1.0);
+        for (what, back, dx, dy) in [(Do::MoveRight, Do::MoveLeft, 1.0, 0.0), (Do::MoveDown, Do::MoveUp, 0.0, 1.0)] {
+            press(&mut a, what.id());
+            assert_eq!((a.view.cx > 300.0, a.view.cy > 300.0), (dx > 0.0, dy > 0.0), "{what:?}");
+            press(&mut a, back.id());
+            assert_eq!((a.view.cx, a.view.cy), (300.0, 300.0), "{back:?}");
+        }
+        press(&mut a, Do::Fit.id());
+        assert!(a.view.fit);
+        for panel in [Do::Info, Do::Keys] {
+            let on = |a: &mut App| a.snapshot_tree().nodes.iter().find(|(id, _)| *id == panel.id()).unwrap().1.toggled();
+            let open = |a: &App| if panel == Do::Info { a.show_info } else { a.show_help };
+            press(&mut a, panel.id());
+            assert!(open(&a) && on(&mut a) == Some(accesskit::Toggled::True), "{panel:?}");
+            press(&mut a, panel.id());
+            assert!(!open(&a) && on(&mut a) == Some(accesskit::Toggled::False), "{panel:?}");
+        }
+        press(&mut a, Do::Copy.id());
+        assert!(a.copy_asked, "the loop copies next, with the Wayland connection");
+        // Back out closes a panel, then the zoom, then the viewer, and in the grid the grid.
+        press(&mut a, Do::Keys.id());
+        press(&mut a, Do::ActualSize.id());
+        press(&mut a, Do::Back.id());
+        assert!(!a.show_help && a.view.zoom == 1.0);
+        press(&mut a, Do::Back.id());
+        assert!(a.view.fit && !a.quit);
+        press(&mut a, Do::Grid.id());
+        assert!(a.grid.is_some());
+        press(&mut a, Do::Back.id());
+        assert!(a.grid.is_none() && !a.quit);
+        press(&mut a, Do::Back.id());
+        assert!(a.quit);
+        let mut a = showing();
+        press(&mut a, Do::Quit.id());
+        assert!(a.quit);
+    }
+
+    #[test]
+    fn an_action_that_would_do_nothing_is_there_but_disabled() {
+        let mut a = showing();
+        let names = |a: &mut App| offered(a).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        for off in ["Move left", "Play animation", "Put back from the Trash"] {
+            assert!(!names(&mut a).iter().any(|n| n == off), "{off}");
+        }
+        let t = a.snapshot_tree();
+        assert!(t.nodes.iter().any(|(id, n)| *id == Do::MoveLeft.id() && n.is_disabled() && n.supports_action(accesskit::Action::Click)));
+        // Nor does a press that arrives anyway do anything.
+        press(&mut a, Do::Grid.id());
+        press(&mut a, Do::Next.id());
+        press(&mut a, Do::Trash.id());
+        assert!(a.cur == 0 && a.files.len() == 3 && a.grid.is_some(), "the grid doesn't take those keys");
+        // Nothing left: only what still makes sense.
+        let mut a = app(&[]);
+        assert_eq!(names(&mut a), ["Folder grid", "Picture info", "Keys", "Back out", "Quit"]);
+    }
+
+    #[test]
+    fn the_picture_says_how_far_its_zoomed() {
+        let mut a = showing();
+        let says = |a: &mut App| a.snapshot_tree().nodes.iter().find(|(id, _)| *id == a11y::PICTURE).unwrap().1.description().map(str::to_string);
+        assert_eq!(says(&mut a).as_deref(), Some("Zoom 50%, fitted to the window"));
+        a.actual_size();
+        assert_eq!(says(&mut a).as_deref(), Some("Zoom 100%, zoomed in"));
+        a.fit();
+        a.a11y_dirty = false;
+        a.resize(200, 150, 1.0);
+        assert!(a.a11y_dirty, "a new size is a new zoom");
+        assert_eq!(says(&mut a).as_deref(), Some("Zoom 25%, fitted to the window"));
+        let mut loading = app(&["/nowhere/a.png"]);
+        assert_eq!(says(&mut loading), None);
     }
 
     #[test]
