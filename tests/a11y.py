@@ -13,8 +13,8 @@ until the test moves it. The scratch folder goes after a clean run, and stays af
 or with --keep. The tree at each step is written as JSON to its `trees` folder, or to the
 folder A11Y_TREES names.
 
-The compositor is sway, or weston where sway isn't installed. Copying is checked only with
-sway, wtype and wl-clipboard; CI must have them.
+The compositor is sway, or weston where sway isn't installed. Copying and a theme change are
+checked only with sway, wtype, wl-clipboard and grim; CI must have them.
 """
 import base64
 import json
@@ -334,6 +334,27 @@ def copy(v, session):
     print("ok: copy (pasted as a PNG)")
 
 
+def theme(session):
+    """A theme written after the viewer opened, into a state folder that was empty."""
+    tools = session.compositor == "sway" and shutil.which("grim")
+    assert tools or not CI, "CI must have sway and grim"
+    if not tools:
+        print("skipped: theme (needs sway and grim)")
+        return
+
+    def around():
+        """The colour above the picture, which is small and in the middle of the screen."""
+        ppm = subprocess.run(["grim", "-t", "ppm", "-g", "640,200 1x1", "-"], env=session.env, capture_output=True, timeout=20, check=True).stdout
+        return ppm[-3:].hex()
+
+    wait("the built-in light theme", lambda: around() == "fafafa" or (_ for _ in ()).throw(LookupError(around())))
+    new = SCRATCH / "state/aliasos/current/theme"
+    new.mkdir(parents=True)
+    (new / "colors.toml").write_text('background = "#102030"\nforeground = "#ffffff"\n')
+    wait("the new theme", lambda: around() == "102030" or (_ for _ in ()).throw(LookupError(around())))
+    print("ok: theme (picked up while open)")
+
+
 def video(v):
     """The compositor here can't show video, but the controls are still there by name."""
     v.press("Last picture")
@@ -390,6 +411,7 @@ def main():
         look_around(v)
         trash_and_undo(v, folder)
         copy(v, session)
+        theme(session)
         video(v)
         quit_by(v, "Quit")
         other_disk(session)

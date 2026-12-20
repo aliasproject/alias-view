@@ -57,7 +57,7 @@ jobs:
       # capability sway's file asks for, and then won't run it at all, so it's taken off.
       - name: Install the accessibility test's dependencies
         run: |
-          pacman -S --noconfirm --needed sway dbus at-spi2-core python-gobject wtype wl-clipboard libcap >/dev/null
+          pacman -S --noconfirm --needed sway grim dbus at-spi2-core python-gobject wtype wl-clipboard libcap >/dev/null
           setcap -r /usr/bin/sway 2>/dev/null || true
       - name: Accessibility test
         timeout-minutes: 5

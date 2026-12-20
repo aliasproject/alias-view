@@ -185,7 +185,8 @@ sway isn't installed), on private D-Bus and accessibility buses inside bubblewra
 (`tests/harness/isolate.py`), then finds each control by name and presses it: the next
 picture, zoom, the panels, the grid, the Trash and back, copy and quit. It fails on a control
 with no name, and writes the tree at each step as JSON. It needs bubblewrap, dbus,
-at-spi2-core and python-gobject; with sway, wtype and wl-clipboard it checks copying too.
+at-spi2-core and python-gobject; with sway, grim, wtype and wl-clipboard it checks copying
+and a theme change too.
 
 ## Dependencies
 
