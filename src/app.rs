@@ -11,6 +11,7 @@ use xkbcommon::xkb::keysyms as k;
 
 use crate::a11y::{self, Snapshot};
 use crate::canvas::{Canvas, Rect};
+use crate::clock;
 use crate::decode::anim::{Next, Player};
 use crate::decode::{Info, Want};
 use crate::loader::{Done, Job, Kind, Loader};
@@ -319,7 +320,7 @@ impl App {
                 self.seek_said_at = None;
                 let opening = format!("Opening {}", self.name());
                 self.say(opening);
-                self.reset_controls(focus, Instant::now());
+                self.reset_controls(focus, clock::now());
                 self.after_media_news(None);
                 self.all();
                 self.a11y_dirty = true;
@@ -490,7 +491,7 @@ impl App {
     }
 
     fn start_animation(&mut self) {
-        self.anim_due = self.current().and_then(|p| p.anim.as_ref()).filter(|_| self.playing).map(|a| Instant::now() + a.first_delay);
+        self.anim_due = self.current().and_then(|p| p.anim.as_ref()).filter(|_| self.playing).map(|a| clock::now() + a.first_delay);
         self.anim_waiting = false;
     }
 
@@ -622,7 +623,7 @@ impl App {
     /// Shows a message, and tells the screen reader. Every press says it again, even
     /// when the words are the same, so a second Ctrl+Z or wrap isn't met with silence.
     pub fn toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now() + TOAST_FOR));
+        self.toast = Some((msg.into(), clock::now() + TOAST_FOR));
         self.redraw_overlays();
         self.a11y_dirty = true;
     }
@@ -633,7 +634,7 @@ impl App {
         if let Some((shown, t)) = &mut self.toast
             && shown == msg
         {
-            *t = Instant::now() + TOAST_FOR;
+            *t = clock::now() + TOAST_FOR;
             return;
         }
         self.toast(msg);
@@ -967,7 +968,7 @@ impl App {
             return;
         }
         self.playing = !self.playing;
-        self.anim_due = if self.playing { Some(Instant::now()) } else { None };
+        self.anim_due = if self.playing { Some(clock::now()) } else { None };
         self.anim_waiting = false;
         self.toast(if self.playing { "Playing" } else { "Paused" });
     }
@@ -1411,12 +1412,20 @@ impl App {
             announce: self.announcement.take().map(|a| (a, self.announce_flip)),
             player,
             video,
+            clock: clock::advanced(),
         };
         a11y::tree(&snap)
     }
 
     pub fn a11y_action(&mut self, req: accesskit::ActionRequest) {
         if self.player_action(&req) {
+            return;
+        }
+        if req.target_node == a11y::CLOCK {
+            if let (accesskit::Action::SetValue, Some(accesskit::ActionData::NumericValue(secs))) = (req.action, &req.data) {
+                clock::advance_to(*secs);
+                self.a11y_dirty = true;
+            }
             return;
         }
         let Some(i) = a11y::tile_index(req.target_node) else { return };

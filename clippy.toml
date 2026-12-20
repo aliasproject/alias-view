@@ -1,0 +1,5 @@
+# The time is read in one place, src/clock.rs, so a test session can hold it still
+# (ALIAS_FAKE_NOW).
+disallowed-methods = [
+  { path = "std::time::SystemTime::now", reason = "use crate::clock, which a test session can hold still" },
+]

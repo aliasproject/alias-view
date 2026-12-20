@@ -12,6 +12,7 @@ mod app;
 mod args;
 mod canvas;
 mod clip;
+mod clock;
 mod decode;
 mod exif;
 mod loader;
@@ -190,6 +191,10 @@ fn memory() -> (u64, u64) {
 }
 
 fn run(o: Opening) -> i32 {
+    if let Err(e) = clock::begin() {
+        eprintln!("alias-view: {e}");
+        return 2;
+    }
     let stamp = std::env::var_os("ALIAS_VIEW_STAMP").is_some();
     let _ = START_MS.set(monotonic_ns() as f64 / 1e6);
     let threads = threads();
@@ -378,10 +383,10 @@ fn run(o: Opening) -> i32 {
                 app.set_colors(c);
             }
         }
-        app.expire(now);
+        app.expire(clock::now());
         wl.hide_cursor(app.pointer_hidden());
         if wl.can_paint() {
-            app.animate(now);
+            app.animate(clock::now());
         }
         if app.quit {
             return 0;
@@ -434,7 +439,7 @@ fn run(o: Opening) -> i32 {
                 mark(stamp, "first frame sent");
                 // With no session bus there's no screen reader to talk to, and AccessKit's
                 // helper threads would only wake now and then to find that out.
-                theme_watch = theme_paths.take().filter(theme::Paths::on_aliasos).and_then(|p| theme::Watch::new(p).ok());
+                theme_watch = theme_paths.take().filter(|p| p.watched(clock::testing())).and_then(|p| theme::Watch::new(p).ok());
                 // Read once more now it's armed: a theme set while the window opened has
                 // no event left to say so.
                 if theme_watch.is_some() {
@@ -472,12 +477,11 @@ fn run(o: Opening) -> i32 {
         };
         let Some(guard) = wl.queue.prepare_read() else { continue };
         let first_deadline = if waiting_for_first { configured_at.map(|t| t + FIRST_FRAME_WAIT) } else { None };
-        // With nothing due this waits forever: an idle viewer has no timers.
-        let deadline = [app.next_deadline(wl.can_paint() || !wl.state.configured), first_deadline, theme_due].into_iter().flatten().min();
-        let timeout = deadline.map(|t| {
-            let d = t.saturating_duration_since(Instant::now());
-            Timespec { tv_sec: d.as_secs() as _, tv_nsec: d.subsec_nanos() as _ }
-        });
+        // With nothing due this waits forever: an idle viewer has no timers. The viewer's own
+        // timers follow its clock, which a test session can hold still.
+        let app_wait = app.next_deadline(wl.can_paint() || !wl.state.configured).and_then(clock::until);
+        let wait = [first_deadline, theme_due].into_iter().flatten().map(|t| t.saturating_duration_since(Instant::now())).chain(app_wait).min();
+        let timeout = wait.map(|d| Timespec { tv_sec: d.as_secs() as _, tv_nsec: d.subsec_nanos() as _ });
         let mut fds = vec![PollFd::from_borrowed_fd(wl.fd(), if flush_blocked { PollFlags::IN | PollFlags::OUT } else { PollFlags::IN })];
         if let Some(w) = wake_fd {
             fds.push(PollFd::from_borrowed_fd(w, PollFlags::IN));
