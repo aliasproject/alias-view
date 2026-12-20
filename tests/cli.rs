@@ -191,80 +191,6 @@ fn every_format_decodes_at_window_size_full_size_and_as_a_thumbnail() {
     assert_eq!((d.w, d.h, d.format.as_str()), (256, 256, "ICO"), "a small picture is never enlarged");
 }
 
-#[test]
-fn heic_still_decodes_after_the_binary_is_replaced_or_removed() {
-    use std::os::fd::AsRawFd;
-    let s = Scratch::new("upgrade");
-    if write_heif(&s.path("a.heic"), 64, 48, libheif_rs::CompressionFormat::Hevc).is_none() {
-        eprintln!("no HEIC encoder here; skipped");
-        return;
-    }
-    for replaced in [false, true] {
-        // Running from a file that's since been deleted, as after a package upgrade: the
-        // kernel then names this program ".../alias-view (deleted)".
-        let exe = s.path("alias-view");
-        std::fs::copy(BIN, &exe).unwrap();
-        let running = std::fs::File::open(&exe).unwrap();
-        std::fs::remove_file(&exe).unwrap();
-        if replaced {
-            std::fs::copy(BIN, &exe).unwrap();
-        }
-        let via = format!("/proc/{}/fd/{}", std::process::id(), running.as_raw_fd());
-        let out = Command::new(&via).arg("--headless-decode").arg(s.path("a.heic")).output().unwrap();
-        assert!(out.status.success(), "replaced={replaced}: {}", String::from_utf8_lossy(&out.stderr));
-        let _ = std::fs::remove_file(&exe);
-    }
-}
-
-#[test]
-fn exif_orientation_turns_the_picture() {
-    let s = Scratch::new("orient");
-    for o in 1..=8u16 {
-        let p = s.path(&format!("o{o}.jpg"));
-        write_jpeg(&p, 400, 200, Some(&exif_orientation(o)));
-        let d = decode(&p, &["--size", "full"]).unwrap();
-        let expect = if o >= 5 { (200, 400) } else { (400, 200) };
-        assert_eq!((d.w, d.h), expect, "orientation {o}");
-        assert_eq!(d.source, expect, "orientation {o}: the size reported is the size shown");
-    }
-}
-
-#[test]
-fn an_animated_gif_reports_its_first_frame() {
-    let s = Scratch::new("anim");
-    write_gif(&s.path("m.gif"), 64, 48, 4);
-    let d = decode(&s.path("m.gif"), &["--size", "1920x1080"]).unwrap();
-    assert_eq!((d.w, d.h), (64, 48));
-}
-
-#[test]
-fn a_big_jpeg_at_window_size_stays_small_in_memory() {
-    let s = Scratch::new("memory");
-    write_jpeg(&s.path("big.jpg"), 6000, 4000, None);
-    let d = decode(&s.path("big.jpg"), &["--size", "1920x1080"]).unwrap();
-    assert_eq!((d.w, d.h), (1296, 864));
-    // The full picture would be 96 MB as pixels; the window's copy is 4.5 MB.
-    assert!(d.rss_kb < 60 * 1024, "RSS {} KB", d.rss_kb);
-}
-
-#[test]
-fn not_a_picture_and_bad_arguments_fail_cleanly() {
-    let s = Scratch::new("errors");
-    std::fs::write(s.path("notes.txt"), "hello").unwrap();
-    assert!(decode(&s.path("notes.txt"), &["--size", "1920x1080"]).unwrap_err().contains("not a picture"));
-    std::fs::write(s.path("broken.jpg"), [0xFF, 0xD8, 0xFF, 0xE0, 0, 4]).unwrap();
-    assert!(decode(&s.path("broken.jpg"), &["--size", "1920x1080"]).is_err());
-    let out = Command::new(BIN).arg("--bogus").output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    let out = Command::new(BIN).output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("Usage"));
-    let out = Command::new(BIN).arg("--help").output().unwrap();
-    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Ctrl+C"));
-    let out = Command::new(BIN).arg(s.path("missing.jpg")).env_remove("WAYLAND_DISPLAY").output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
-}
-
 /// `--render`, with scratch folders and nothing to draw on but the file.
 fn render(s: &Scratch, args: &[&str]) -> (Option<i32>, String) {
     let mut c = Command::new(BIN);
@@ -345,4 +271,78 @@ fn a_decode_can_be_told_as_json() {
     let (code, text) = run("broken.png");
     assert_eq!(code, Some(1));
     assert!(text.contains(r#"broken.png","ok":false,"error":""#), "{text}");
+}
+
+#[test]
+fn heic_still_decodes_after_the_binary_is_replaced_or_removed() {
+    use std::os::fd::AsRawFd;
+    let s = Scratch::new("upgrade");
+    if write_heif(&s.path("a.heic"), 64, 48, libheif_rs::CompressionFormat::Hevc).is_none() {
+        eprintln!("no HEIC encoder here; skipped");
+        return;
+    }
+    for replaced in [false, true] {
+        // Running from a file that's since been deleted, as after a package upgrade: the
+        // kernel then names this program ".../alias-view (deleted)".
+        let exe = s.path("alias-view");
+        std::fs::copy(BIN, &exe).unwrap();
+        let running = std::fs::File::open(&exe).unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        if replaced {
+            std::fs::copy(BIN, &exe).unwrap();
+        }
+        let via = format!("/proc/{}/fd/{}", std::process::id(), running.as_raw_fd());
+        let out = Command::new(&via).arg("--headless-decode").arg(s.path("a.heic")).output().unwrap();
+        assert!(out.status.success(), "replaced={replaced}: {}", String::from_utf8_lossy(&out.stderr));
+        let _ = std::fs::remove_file(&exe);
+    }
+}
+
+#[test]
+fn exif_orientation_turns_the_picture() {
+    let s = Scratch::new("orient");
+    for o in 1..=8u16 {
+        let p = s.path(&format!("o{o}.jpg"));
+        write_jpeg(&p, 400, 200, Some(&exif_orientation(o)));
+        let d = decode(&p, &["--size", "full"]).unwrap();
+        let expect = if o >= 5 { (200, 400) } else { (400, 200) };
+        assert_eq!((d.w, d.h), expect, "orientation {o}");
+        assert_eq!(d.source, expect, "orientation {o}: the size reported is the size shown");
+    }
+}
+
+#[test]
+fn an_animated_gif_reports_its_first_frame() {
+    let s = Scratch::new("anim");
+    write_gif(&s.path("m.gif"), 64, 48, 4);
+    let d = decode(&s.path("m.gif"), &["--size", "1920x1080"]).unwrap();
+    assert_eq!((d.w, d.h), (64, 48));
+}
+
+#[test]
+fn a_big_jpeg_at_window_size_stays_small_in_memory() {
+    let s = Scratch::new("memory");
+    write_jpeg(&s.path("big.jpg"), 6000, 4000, None);
+    let d = decode(&s.path("big.jpg"), &["--size", "1920x1080"]).unwrap();
+    assert_eq!((d.w, d.h), (1296, 864));
+    // The full picture would be 96 MB as pixels; the window's copy is 4.5 MB.
+    assert!(d.rss_kb < 60 * 1024, "RSS {} KB", d.rss_kb);
+}
+
+#[test]
+fn not_a_picture_and_bad_arguments_fail_cleanly() {
+    let s = Scratch::new("errors");
+    std::fs::write(s.path("notes.txt"), "hello").unwrap();
+    assert!(decode(&s.path("notes.txt"), &["--size", "1920x1080"]).unwrap_err().contains("not a picture"));
+    std::fs::write(s.path("broken.jpg"), [0xFF, 0xD8, 0xFF, 0xE0, 0, 4]).unwrap();
+    assert!(decode(&s.path("broken.jpg"), &["--size", "1920x1080"]).is_err());
+    let out = Command::new(BIN).arg("--bogus").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let out = Command::new(BIN).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Usage"));
+    let out = Command::new(BIN).arg("--help").output().unwrap();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Ctrl+C"));
+    let out = Command::new(BIN).arg(s.path("missing.jpg")).env_remove("WAYLAND_DISPLAY").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
 }

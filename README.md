@@ -263,7 +263,7 @@ that the list matches what the viewer derives (`cargo test`).
     src/trash.rs           the freedesktop Trash, and putting things back
     src/theme.rs, text.rs, canvas.rs, sort.rs   Gannet's, trimmed
     bench/                 make benchmark, make startup and their helpers
-    tests/cli.rs           --headless-decode on every format, and --render
+    tests/cli.rs           --headless-decode on every format
 
 ## Licence
 
